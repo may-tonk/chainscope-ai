@@ -33,7 +33,7 @@ def memory_engines():
                 connection.scalar(
                     sa.text("SELECT version_num FROM research.memory_alembic_version")
                 )
-                == "mem0001"
+                == "mem0002"
             )
         with runtime.connect() as connection:
             assert not require_identity(connection, profile)["can_create"]
@@ -70,5 +70,45 @@ def memory_store(memory_engines):
         with migrator.begin() as connection:
             connection.execute(
                 sa.text("DELETE FROM public.app_users WHERE user_id IN (:a,:b)"),
+                {"a": ids[0], "b": ids[1]},
+            )
+        # 删除触发器留下持久清理记录；夹具只消费本例用户的记录，避免污染其他模块。
+        import psycopg
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from psycopg.rows import dict_row
+
+        profile = load_profile("test")
+        with migrator.connect() as connection:
+            cleanup = (
+                connection.execute(
+                    sa.text(
+                        "SELECT cleanup_id,thread_ids FROM research.checkpoint_cleanup WHERE user_id IN (:a,:b)"
+                    ),
+                    {"a": ids[0], "b": ids[1]},
+                )
+                .mappings()
+                .all()
+            )
+        account = profile.account("runtime")
+        with psycopg.connect(
+            host=profile.host,
+            port=profile.port,
+            dbname=profile.database,
+            user=account.user,
+            password=account.password,
+            **profile.connect_args(),
+            options="-c search_path=research_checkpoint,public",
+            autocommit=True,
+            row_factory=dict_row,
+        ) as connection:
+            saver = PostgresSaver(connection)
+            for row in cleanup:
+                for identifier in row["thread_ids"]:
+                    saver.delete_thread(identifier)
+        with migrator.begin() as connection:
+            connection.execute(
+                sa.text(
+                    "DELETE FROM research.checkpoint_cleanup WHERE user_id IN (:a,:b)"
+                ),
                 {"a": ids[0], "b": ids[1]},
             )

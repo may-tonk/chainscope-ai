@@ -1,6 +1,6 @@
 # 数据库迁移
 
-更新日期：2026-11-17（Memory 会话业务迁移 mem0001）。采集 MySQL 最新为 `0009`，网站 PostgreSQL 账户最新为 `0002`；Memory 独立使用 `research.memory_alembic_version`，schema/checkpoint 准备记录为 2026-11-16。Navicat 继续用于查看和核对。
+更新日期：2026-11-20（Memory 摘要运行迁移 mem0002）。采集 MySQL 最新为 `0009`，网站 PostgreSQL 账户最新为 `0002`；Memory 独立使用 `research.memory_alembic_version`，官方 checkpoint 表单独维护。Navicat 继续用于查看和核对。
 
 ## 执行入口
 
@@ -70,6 +70,16 @@
 开发与测试库均已升级至 `mem0001`，业务表当前均为空。测试库原先没有账户表，本步先应用既有账户迁移至 `0002`；开发账户迁移及 checkpoint 初始化未重跑。真实 PostgreSQL 验证覆盖重复升级、并发发送、用户隔离、片段幂等、终态回滚、外键和级联删除，随机测试账号及会话均已清理。
 
 账户重建测试的夹具已处理跨 schema 外键依赖：只在测试库已知 Memory 版本且四表无数据时，按 Memory → 账户顺序回退，结束后按账户 → Memory 顺序恢复。有业务行或未知版本时拒绝清理，不使用 DROP SCHEMA CASCADE。
+
+## Memory 摘要运行迁移
+
+2026-11-20 development/test 已升级至 `mem0002`。在原摘要表上增加结构化 document、schema/prompt/model 标识、来源摘要与作业引用；新增 `memory_jobs` 及 `checkpoint_cleanup`，不改动账户、MySQL 或官方 checkpoint 表结构。PG 保持 18.6。
+
+`memory_jobs` 以会话、基础摘要版本和覆盖位置去重，并限制每个会话只有一个活动摘要任务。租约令牌、到期时间、累计调用次数和重试水位由事务维护。摘要提交与任务 succeeded 在同一个事务完成，新消息接收 revision 不受摘要更新影响。
+
+会话 BEFORE DELETE 触发器在会话栅栏下收集关联主图/摘要图 thread_id，并写入没有父外键的清理表。会话及账户删除不会提前丢掉清理依据，后台使用官方 saver 删除快照；旧执行写回会被归属/修订/租约拒绝。运行账号继续无 schema CREATE 权限，网站启动只检查 `mem0002`，不迁移。
+
+此前 `mem0001` 段落描述的是当时的初始化状态；当前开发库已有明确标注的验收会话，不能再把业务表当作空表清理。测试夹具只按随机用户 UUID 清理自有数据，并通过官方 saver 消费其删除清理记录；账户重建夹具只接受已知版本且全部相关业务表为空。
 
 ## 保留与兼容
 

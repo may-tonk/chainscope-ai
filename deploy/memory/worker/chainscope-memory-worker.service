@@ -1,0 +1,21 @@
+# Memory 摘要/清理消费者；用户服务不以 root 运行，业务租约和模型预算仍由 PG 管理。
+[Unit]
+Description=ChainScope Memory worker
+# Redis/PG 开机较晚时持续重试进程启动；模型作业次数仍由 PG 上限控制。
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hadoop/chainscope-services/worker/project
+ExecStart=/home/hadoop/chainscope-services/worker/project/deploy/memory/worker/run-linux.sh worker
+Restart=always
+RestartSec=5
+TimeoutStopSec=75
+UMask=0077
+NoNewPrivileges=true
+Environment=PYTHONUTF8=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

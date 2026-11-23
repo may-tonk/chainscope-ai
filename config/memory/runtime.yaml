@@ -21,3 +21,31 @@ stream:
 recovery:
   heartbeat_seconds: 10         # 即使模型暂无正文，也更新运行轮次心跳。
   stale_after_seconds: 60       # 超过该时间无心跳的轮次标记为进程中断，保留已存正文。
+summary:
+  enabled: true                # 控制自动摘要；关闭后仍可使用已保存的有效摘要。
+  trigger_turns: 12             # 未覆盖的已结束轮次超过此数时触发。
+  trigger_tokens: 6000          # 按 UTF-8 字节估算的水位，不是供应商计费 Token。
+  retain_turns: 6               # 常态保留近期完整轮次；紧急压缩仍完整保留当前新问题。
+  source_characters: 100000     # 单个摘要作业的来源上限，按完整轮次选择。
+  chunk_characters: 10000       # 超长来源分块递进摘要，每块结果可保存 checkpoint。
+  wait_seconds: 8               # 新问题超预算时等待后台摘要的上限。
+  poll_seconds: 0.25            # 有界等待时读取摘要版本的间隔。
+checkpoint:
+  enabled: true                # 主决策图和摘要图使用官方异步 PostgreSQL saver。
+  pool_size: 5                 # 每个进程/事件循环的独立异步池上限。
+  pool_timeout_seconds: 10      # 等待 checkpoint 连接的上限。
+jobs:
+  concurrency: 2               # Linux Celery Worker 并发，不与前台模型共享计数。
+  lease_seconds: 120           # 作业执行资格，过期后允许重新领取。
+  heartbeat_seconds: 20         # 执行期间续租，旧租约不能提交结果。
+  max_attempts: 3               # 包含首次在内的领取次数上限。
+  max_provider_calls: 24        # 跨领取次数累计的模型请求上限，分块调用也计入。
+  retry_delays_seconds: [30, 120] # 第一次、第二次失败的退避；最后一次失败不再重试。
+  scan_seconds: 5              # PG 补漏与过期租约扫描间隔。
+  dispatch_batch: 20           # 每次投递的作业数量上限。
+  broker_url_env: MEMORY_BROKER_URL # Redis TLS 地址由私有环境提供，YAML 不放密码。
+  broker_ca_env: MEMORY_BROKER_CA   # Redis 私有 CA 路径，必须验证证书。
+  broker_key_prefix: 'cs:dev:coord:memory:' # 与现有 coordination_app 的 ACL 前缀一致，再附加 profile。
+  broker_connect_timeout_seconds: 5 # Redis 建连等待，与模型请求时间上限分别维护。
+  broker_socket_timeout_seconds: 10 # Broker 读写等待，不作为模型作业租约。
+  broker_startup_retries: 3      # 进程启动连接重试次数，不增加模型调用预算。

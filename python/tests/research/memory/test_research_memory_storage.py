@@ -302,7 +302,7 @@ def test_memory_migration_respects_caller_transaction(memory_engines):
             connection.scalar(
                 sa.text("SELECT version_num FROM research.memory_alembic_version")
             )
-            == "mem0001"
+            == "mem0002"
         )
         assert connection.scalar(
             sa.text("SELECT to_regclass('research.conversations') IS NOT NULL")

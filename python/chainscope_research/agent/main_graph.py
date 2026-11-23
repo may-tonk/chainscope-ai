@@ -18,22 +18,43 @@ from chainscope_research.services.turn_control import TurnControl
 
 
 class MainState(TypedDict, total=False):
-    """单次 ainvoke 专属状态，无 checkpoint，无跨用户自动历史继承。"""
+    """单轮状态；启用 checkpoint 时只放 JSON 数据，控制器通过构造依赖传入。"""
 
     request: MainTurnRequest
     control: TurnControl
     raw_decision: str
     decision: MainDecision
+    state_version: int
 
 
 def model_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
     """输入服务端系统提示与已校验历史，返回明确分角色消息；不上传可信身份。"""
-    return [SystemMessage(content=system)] + [
-        HumanMessage(content=message.content)
-        if message.role == "user"
-        else AIMessage(content=message.content)
-        for message in request.messages
-    ]
+    # 摘要作为明确标注的背景数据独立传入，正文不拼进系统规则区。
+    background = (
+        [
+            HumanMessage(
+                content=json.dumps(
+                    {
+                        "context_type": "session_summary",
+                        "content": request.session_summary,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        ]
+        if request.session_summary
+        else []
+    )
+    return (
+        [SystemMessage(content=system)]
+        + background
+        + [
+            HumanMessage(content=message.content)
+            if message.role == "user"
+            else AIMessage(content=message.content)
+            for message in request.messages
+        ]
+    )
 
 
 def decision_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
@@ -44,11 +65,13 @@ def decision_messages(system: str, request: MainTurnRequest) -> list[BaseMessage
     """
     return [
         SystemMessage(content=system),
-        HumanMessage(content=request.model_dump_json()),
+        HumanMessage(content=request.model_dump_json(exclude_none=True)),
     ]
 
 
-def build_main_graph(model: MainModel, decision_prompt: LoadedPrompt):
+def build_main_graph(
+    model: MainModel, decision_prompt: LoadedPrompt, *, control=None, checkpointer=None
+):
     """绑定实际模型与提示词，返回可异步调用的图；不在构造时请求供应商。"""
     system = decision_prompt.render(
         decision_schema=json.dumps(MainDecision.model_json_schema(), ensure_ascii=False)
@@ -56,21 +79,26 @@ def build_main_graph(model: MainModel, decision_prompt: LoadedPrompt):
 
     async def decide(state: MainState) -> dict:
         """根据当前历史调用模型；控制器允许新消息在供应商等待期间打断旧轮。"""
-        raw = await state["control"].run(
-            model.decide(decision_messages(system, state["request"]))
+        request = state["request"]
+        if isinstance(request, dict):
+            request = MainTurnRequest.model_validate_json(json.dumps(request))
+        raw = await (control or state["control"]).run(
+            model.decide(decision_messages(system, request))
         )
         return {"raw_decision": raw}
 
     async def validate(state: MainState) -> dict:
         """解析受限决策；未知角色、额外字段与不完整 JSON 都失败，不自动修正重试。"""
-        state["control"].check()
+        (control or state["control"]).check()
         try:
             decision = MainDecision.model_validate_json(state["raw_decision"])
         except ValidationError:
             raise ResearchRuntimeError(
                 "MODEL_DECISION_INVALID", "主模型决策格式无效，本轮未派发任何任务。"
             ) from None
-        return {"decision": decision}
+        return {
+            "decision": decision.model_dump(mode="json") if checkpointer else decision
+        }
 
     graph = StateGraph(MainState)
     graph.add_node("decide", decide)
@@ -78,4 +106,4 @@ def build_main_graph(model: MainModel, decision_prompt: LoadedPrompt):
     graph.add_edge(START, "decide")
     graph.add_edge("decide", "validate")
     graph.add_edge("validate", END)
-    return graph.compile(name="chainscope_main_turn")
+    return graph.compile(name="chainscope_main_turn", checkpointer=checkpointer)

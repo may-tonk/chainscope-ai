@@ -17,6 +17,7 @@ from chainscope_research.contracts.main_agent import (
     DelegateAction,
     ErrorEvent,
     InterruptedEvent,
+    MainDecision,
     MainStreamEvent,
     MainTurnContext,
     MainTurnRequest,
@@ -67,6 +68,7 @@ class MainAgentApplication:
         context: MainTurnContext,
         *,
         control: TurnControl | None = None,
+        checkpointer=None,
     ) -> AsyncIterator[MainStreamEvent]:
         """逐事件输出本轮回复；调用方可传入控制器停止旧回复，不能据此取消后台研究。
 
@@ -101,6 +103,7 @@ class MainAgentApplication:
         try:
             if (
                 sum(len(message.content) for message in request.messages)
+                + len(request.session_summary or "")
                 > self.max_input_characters
             ):
                 raise ResearchRuntimeError(
@@ -112,12 +115,32 @@ class MainAgentApplication:
                 # 否则调用方处理某个事件时，也可能意外被本轮计时器取消。
                 deadline = asyncio.get_running_loop().time() + self.turn_timeout_seconds
                 control.check()
-                graph = build_main_graph(model, self.decision_prompt)
+                graph = build_main_graph(
+                    model,
+                    self.decision_prompt,
+                    control=control,
+                    checkpointer=checkpointer,
+                )
                 async with asyncio.timeout(self.turn_timeout_seconds):
-                    state = await graph.ainvoke(
-                        {"request": request, "control": control}
-                    )
+                    if checkpointer is None:
+                        state = await graph.ainvoke(
+                            {"request": request, "control": control}
+                        )
+                    else:
+                        # 不序列化 TurnControl；每轮独立标识，历史仍由 PG 服务端组装。
+                        state = await graph.ainvoke(
+                            {
+                                "request": request.model_dump(mode="json"),
+                                "state_version": 1,
+                            },
+                            {"configurable": {"thread_id": checkpointer.thread_id}},
+                            durability="sync",
+                        )
                 decision = state["decision"]
+                if isinstance(decision, dict):
+                    import json
+
+                    decision = MainDecision.model_validate_json(json.dumps(decision))
                 control.check()
                 yield event(
                     DecisionEvent(

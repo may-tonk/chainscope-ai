@@ -81,6 +81,81 @@ class MemorySettings(Contract):
     history: HistorySettings
     stream: StreamSettings
     recovery: RecoverySettings
+    summary: "SummarySettings"
+    checkpoint: "CheckpointSettings"
+    jobs: "JobSettings"
+
+    @model_validator(mode="after")
+    def check_durable_summary(self) -> Self:
+        """自动摘要依赖持久图状态，禁止配置声称关闭 saver 却仍暗中启用。"""
+        if self.summary.enabled and not self.checkpoint.enabled:
+            raise ValueError(
+                "自动摘要需要启用 checkpoint；如需关闭图持久化请同时关闭自动摘要"
+            )
+        return self
+
+
+class SummarySettings(Contract):
+    """摘要水位及有界分块；近期窗口不表示删除原始消息。"""
+
+    enabled: bool
+    trigger_turns: int = Field(ge=1, le=100)
+    trigger_tokens: int = Field(ge=100, le=100000)
+    retain_turns: int = Field(ge=1, le=50)
+    source_characters: int = Field(ge=1000, le=200000)
+    chunk_characters: int = Field(ge=1000, le=30000)
+    wait_seconds: float = Field(ge=0, le=60)
+    poll_seconds: float = Field(gt=0, le=5)
+
+    @model_validator(mode="after")
+    def check_window(self) -> Self:
+        """拒绝无法推进覆盖位置的默认窗口，以及大于来源批次的分块。"""
+        if self.retain_turns >= self.trigger_turns:
+            raise ValueError("摘要保留窗口必须小于轮数水位")
+        if self.chunk_characters > self.source_characters:
+            raise ValueError("摘要分块不能超过来源批次")
+        return self
+
+
+class CheckpointSettings(Contract):
+    """图状态异步连接池；运行进程只读写已初始化的官方表。"""
+
+    enabled: bool
+    pool_size: int = Field(ge=1, le=50)
+    pool_timeout_seconds: int = Field(ge=1, le=60)
+
+
+class JobSettings(Contract):
+    """PG 租约是真实执行资格，Redis 仅投递编号，不包含对话原文。"""
+
+    concurrency: int = Field(ge=1, le=16)
+    lease_seconds: int = Field(ge=30, le=1800)
+    heartbeat_seconds: int = Field(ge=1, le=120)
+    max_attempts: int = Field(ge=1, le=10)
+    max_provider_calls: int = Field(ge=1, le=100)
+    retry_delays_seconds: tuple[int, ...]
+    scan_seconds: int = Field(ge=1, le=300)
+    dispatch_batch: int = Field(ge=1, le=100)
+    broker_url_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
+    broker_ca_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
+    broker_key_prefix: str = Field(pattern=r"^[a-z0-9:_-]+:$", max_length=100)
+    broker_connect_timeout_seconds: int = Field(ge=1, le=60)
+    broker_socket_timeout_seconds: int = Field(ge=1, le=120)
+    broker_startup_retries: int = Field(ge=0, le=10)
+
+    @model_validator(mode="after")
+    def check_retry(self) -> Self:
+        """退避项与实际可重试次数一致；续租至少留三个间隔。"""
+        if len(self.retry_delays_seconds) != self.max_attempts - 1 or any(
+            delay < 1 or delay > 86400 for delay in self.retry_delays_seconds
+        ):
+            raise ValueError("作业退避必须覆盖每次允许的重试")
+        if self.lease_seconds < self.heartbeat_seconds * 3:
+            raise ValueError("租约至少应为心跳间隔的三倍")
+        return self
+
+
+MemorySettings.model_rebuild()
 
 
 def load_memory_settings(root: Path | None = None) -> MemorySettings:
@@ -91,7 +166,10 @@ def load_memory_settings(root: Path | None = None) -> MemorySettings:
             (root / "config/memory/runtime.yaml").read_text(encoding="utf-8"),
             Loader=UniqueKeyLoader,
         )
-        return MemorySettings.model_validate(raw)
+        # YAML 数组按合同转换为元组；其余字段继续严格校验。
+        import json
+
+        return MemorySettings.model_validate_json(json.dumps(raw))
     except (OSError, ValueError, TypeError, yaml.YAMLError):
         raise ValueError(
             "请检查 config/memory/runtime.yaml 的 Memory 运行设置"

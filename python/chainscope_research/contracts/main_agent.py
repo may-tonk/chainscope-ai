@@ -18,9 +18,10 @@ class ConversationMessage(Contract):
 
 
 class MainTurnRequest(Contract):
-    """一次主 Agent 请求，当前页面显式提供对话文本，不由模型指定用户身份。"""
+    """服务端组装的本轮上下文；摘要字段只由内部调用方提供，网站输入合同另行限定。"""
 
     messages: Annotated[tuple[ConversationMessage, ...], Field(min_length=1)]
+    session_summary: Annotated[str, Field(min_length=1, max_length=20000)] | None = None
 
     @model_validator(mode="after")
     def check_last_message(self) -> Self:

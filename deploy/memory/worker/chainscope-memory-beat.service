@@ -1,0 +1,21 @@
+# 只调度 PG 扫描编号，不直接执行模型；flock 和独立 unit 防止重复调度进程。
+[Unit]
+Description=ChainScope Memory beat
+After=chainscope-memory-worker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hadoop/chainscope-services/worker/project
+ExecStart=/home/hadoop/chainscope-services/worker/project/deploy/memory/worker/run-linux.sh beat
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+Environment=PYTHONUTF8=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -30,7 +30,7 @@ log = logging.getLogger("webapp.memory_chat")
 class PersistentChatService:
     """装配已验证存储、配置与主聊天资源；构造不调用模型或执行迁移。"""
 
-    def __init__(self, store, settings, chat, initializer=None):
+    def __init__(self, store, settings, chat, initializer=None, checkpoints=None):
         """保留依赖，数据库线程有界；initializer 在首次使用时验证结构和身份。"""
         self.store, self.settings, self.chat = store, settings, chat
         self._initializer = initializer
@@ -39,6 +39,19 @@ class PersistentChatService:
         self._slots = asyncio.Semaphore(settings.stream.database_parallelism)
         self._writes = set()
         self.controls = {}
+        self.checkpoints = checkpoints
+        from chainscope_research.memory.services.session_context import (
+            SessionContextService,
+        )
+        from chainscope_research.memory.storage.summaries import SummaryStore
+
+        self.contexts = (
+            SessionContextService(
+                SummaryStore(store.engine, settings=settings), self.db
+            )
+            if store is not None
+            else None
+        )
 
     async def db(self, function, *args, **kwargs):
         """在线程执行同步 SQL；调用方取消后线程槽位仍保持到操作实际结束。"""
@@ -69,6 +82,11 @@ class PersistentChatService:
             if not self._ready:
                 if self._initializer is not None:
                     await self.db(self._initializer)
+                if self.checkpoints is not None:
+                    try:
+                        await self.checkpoints.open()
+                    except Exception:  # noqa: BLE001 -- 初始化错误统一转安全码，不回显连接参数。
+                        raise MemoryStoreError("CHECKPOINT_UNAVAILABLE") from None
                 self._ready = True
 
     async def close(self):
@@ -124,27 +142,13 @@ class PersistentChatService:
                         ConversationMessage(role="user", content=request.content),
                     )
                 )
-        history = await self.db(
-            self.store.list_messages,
+        model_input = await self.contexts.build(
             context,
             request.conversation_id,
-            limit=self.settings.history.max_page_size,
+            request.content,
+            application.max_input_characters,
+            include_new=existing is None,
         )
-        if (
-            len(history) + (0 if existing is not None else 2)
-            > self.settings.history.max_context_messages
-        ):
-            raise MemoryStoreError("HISTORY_TOO_LARGE")
-        texts = [
-            row.content
-            for row in history
-            if row.role == "user" or row.status == "completed"
-        ]
-        if (
-            sum(map(len, texts)) + (0 if existing is not None else len(request.content))
-            > application.max_input_characters
-        ):
-            raise MemoryStoreError("HISTORY_TOO_LARGE")
         accepted = await self.db(self.store.accept_message, context, request)
         # 同实例及时取消旧模型等待；跨实例通过修订号与心跳拒绝旧写回。
         for (owner, conversation_id, turn_id), control in tuple(self.controls.items()):
@@ -160,18 +164,7 @@ class PersistentChatService:
             return accepted, MainTurnRequest(
                 messages=(ConversationMessage(role="user", content=request.content),)
             )
-        rows = await self.db(
-            self.store.list_messages,
-            context,
-            request.conversation_id,
-            limit=self.settings.history.max_page_size,
-        )
-        prompt = tuple(
-            ConversationMessage(role=row.role, content=row.content)
-            for row in rows
-            if row.content.strip() and (row.role == "user" or row.status == "completed")
-        )
-        return accepted, MainTurnRequest(messages=prompt)
+        return accepted, model_input
 
     async def stop(self, context, conversation_id, turn_id, revision):
         """确认资源归属后停止；控制器唤醒本实例模型等待，DB 终态封锁迟到写入。"""
@@ -279,7 +272,20 @@ class PersistentChatService:
             await self.db(self.store.mark_running, *args, claim=True)
             claimed = True
             self.controls[key] = control
-            stream = application.astream_turn(request, main_context, control=control)
+            saver = (
+                self.checkpoints.bind(
+                    user_id=context.user_id,
+                    conversation_id=turn.conversation_id,
+                    kind="main",
+                    target_id=turn.turn_id,
+                    revision=turn.request_revision,
+                )
+                if self.checkpoints is not None
+                else None
+            )
+            stream = application.astream_turn(
+                request, main_context, control=control, checkpointer=saver
+            )
             try:
                 while True:
                     if next_task is None:

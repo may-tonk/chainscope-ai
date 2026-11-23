@@ -91,7 +91,25 @@ Qdrant SDK 1.20 的自动版本探测没有继承自定义 CA，曾产生探测�
 
 持久化参数维护在 `config/memory/runtime.yaml`，每项附中文单位与用途。修改后重启后端，正在运行的配置快照不会热更新；凭证仍只在 `.env`。共享 SSE/实例限流继续维护在 `config/web_chat.yaml`，模型参数维护在研究配置，三处不重复定义同一个参数。
 
-浏览器通过新 Memory API 读取历史；旧 `/api/chat/turn` 仅保留兼容协议。当前尚无自动摘要与长期记忆提取，超过上下文上限会提示新建对话。关闭页面停止生成，已提交正文可恢复；无心跳轮次按 YAML 水位在下一次访问时收尾。
+浏览器通过新 Memory API 读取历史；旧 `/api/chat/turn` 保留兼容协议。第五步已有会话摘要，长期记忆提取尚未实现。预算不足时有界等待摘要，未就绪则保留问题供重试；单条问题超限时提示拆分。关闭页面停止生成，已提交正文可恢复；无心跳轮次按 YAML 水位在下一次访问时收尾。
+
+2026-11-20 Memory 使用 `mem0002`。摘要参数、租约、重试、连接池在 `config/memory/runtime.yaml`，摘要模型及提示词登记分别在 `models.yaml`、`prompts.yaml`；修改后重启后端和 Worker。Windows 后端须用 `python/tools/run_webapp.py` 的兼容事件循环启动。
+
+Linux Worker 在 `/home/hadoop/chainscope-services/worker/project`，使用 Python 3.12.16 和锁定依赖。只导入开发 PG 运行账号、模型 Key、本机 coordination_app 身份，不导入迁移密码或网站 AUTH Key。PG 为已验证 TLS 的 `127.0.0.1:5432`；协调 Redis 为 TLS `127.0.0.1:6380/0`，使用 `cs:dev:coord:memory:development:` 前缀，与缓存实例 6379 分开。Linux 开发模型访问复用 SSH 回环代理 17890，Windows 转发和代理须可用。
+
+用户级 systemd 服务 `chainscope-memory-worker`、`chainscope-memory-beat` 已启用，管理员已启用 hadoop 的 linger。进程异常退出会重启；模型任务仍遵守 PG 有限重试和预算，不随进程重启清零。Linux 终端查询：
+
+```bash
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+systemctl --user status chainscope-memory-worker chainscope-memory-beat
+journalctl --user -u chainscope-memory-worker -u chainscope-memory-beat -n 50
+cd /home/hadoop/chainscope-services/worker/project
+.venv/bin/python python/tools/memory/run_memory_worker.py status
+```
+
+failed 作业排查原因后，可显式执行 `run_memory_worker.py retry --id '实际作业 UUID'`；提示词/模型/分块策略改变时加 `--restart-checkpoint`，只丢弃该失败摘要的执行快照，不删除原文或有效摘要。清理任务修复使用 `--kind cleanup`。重排追加有限预算并保留历史计数，不自动无限重试。
+
+`prepare_memory_worker.py` 在既有私有目录生成源码包及最小运行 JSON；源码包不含 .env，JSON 含秘密，传输后由 `configure-linux.sh` 写入模式 600 的 Linux .env 并删除 JSON。`install-linux-user.sh` 安装用户服务；无人登录开机启动需管理员执行 `sudo loginctl enable-linger hadoop`。本步验证进程重启和 linger 配置，没有重启整台 Linux。
 
 针对性验证命令如下，仅操作测试库中随机创建的测试账号；夹具不自动执行迁移，先确保测试账户迁移与 Memory 迁移均在 head。测试结束按随机 UUID 清理数据，不删除 schema 或已有账号。
 

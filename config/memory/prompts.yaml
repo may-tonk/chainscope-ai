@@ -1,0 +1,6 @@
+# Memory 提示词单独登记；正文在 prompts/memory 下，修改后重新装配。
+prompts:
+  session_summary:
+    file: prompts/memory/session_summary.txt
+    version: "1"
+    required_variables: [summary_schema]

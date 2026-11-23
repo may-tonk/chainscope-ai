@@ -1,4 +1,4 @@
-/** 已登录聊天页：消息独立滚动、输入框常驻底部，仅维护当前页面的对话。 */
+/** 聊天阅读布局：消息独立滚动、输入框常驻底部，复用持久聊天与旧协议控制器。 */
 import { ArrowDown, Sparkles } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
@@ -56,7 +56,7 @@ function questionText(draft: SessionDraft): string {
   return [draft.question.trim(), ...details].join("\n");
 }
 
-/** 请求状态来自 SSE；停止或离页时取消当前连接，不创建持久历史会话。 */
+/** 渲染控制器提供的消息与状态；持久路径的历史恢复、落库和取消由 Memory 控制器及服务负责。 */
 export function ChatPage({
   initialDraft = EMPTY,
   controller,

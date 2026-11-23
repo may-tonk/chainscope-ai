@@ -1,0 +1,13 @@
+# 会话摘要模型独立配置；复用已有 Key，不调用向量模型，不叠加 SDK 自动重试。
+summary:
+  provider: deepseek
+  model: deepseek-flash
+  base_url: https://api.deepseek.com
+  api_key_env: DEEPSEEK_API_KEY
+  request_timeout_seconds: 45
+  sdk_max_retries: 0
+  generation:
+    temperature: 0.0
+    top_p: null
+    max_tokens: 1200
+    thinking: disabled

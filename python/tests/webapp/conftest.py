@@ -45,13 +45,18 @@ def account_memory_dependency():
                     sa.text("SELECT version_num FROM research.memory_alembic_version")
                 )
             if revision:
-                if revision != "mem0001":
+                if revision not in {"mem0001", "mem0002"}:
                     pytest.fail("测试库 Memory 版本超出账户夹具已知范围，未清理")
                 for table in (
                     "conversations",
                     "conversation_turns",
                     "conversation_messages",
                     "conversation_summaries",
+                    *(
+                        ("memory_jobs", "checkpoint_cleanup")
+                        if revision == "mem0002"
+                        else ()
+                    ),
                 ):
                     if connection.scalar(
                         sa.text(f"SELECT count(*) FROM research.{table}")

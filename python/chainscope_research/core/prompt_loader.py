@@ -70,7 +70,9 @@ class PromptRegistry:
         return self.entries[name]
 
 
-def load_prompt_registry(project_root: Path) -> PromptRegistry:
+def load_prompt_registry(
+    project_root: Path, *, configuration="config/research_prompts.yaml"
+) -> PromptRegistry:
     """输入项目根目录，加载并校验 YAML 与所有登记 TXT，返回不可变目录。
 
     路径在解析符号链接后仍须位于本项目 prompts/；不能读取 .env 或其他文件。
@@ -81,8 +83,11 @@ def load_prompt_registry(project_root: Path) -> PromptRegistry:
         prompt_root = (root / "prompts").resolve(strict=True)
         if not prompt_root.is_relative_to(root):
             raise ValueError("提示词根目录越界")
+        config_path = (root / configuration).resolve(strict=True)
+        if not config_path.is_relative_to(root / "config"):
+            raise ValueError("提示词登记表越界")
         raw = yaml.load(
-            (root / "config/research_prompts.yaml").read_text(encoding="utf-8"),
+            config_path.read_text(encoding="utf-8"),
             Loader=UniqueKeyLoader,
         )
         config = PromptConfiguration.model_validate(raw)

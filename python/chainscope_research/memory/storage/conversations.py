@@ -59,6 +59,14 @@ class ConversationStore:
 
     def _conversation(self, connection, context, conversation_id, *, lock=False):
         """只取当前用户的有效会话；不存在与他人资源返回同一种错误，避免泄漏。"""
+        if lock:
+            # 与 checkpoint 写入及删除触发器共用会话栅栏，锁不跨模型/网络等待持有。
+            connection.execute(
+                sa.text(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('chainscope-memory:' || CAST(:cid AS text),0))"
+                ),
+                {"cid": conversation_id},
+            )
         query = sa.select(conversations).where(
             conversations.c.conversation_id == conversation_id,
             conversations.c.user_id == context.user_id,
@@ -562,6 +570,12 @@ class ConversationStore:
                     conversations.c.conversation_id == conversation_id,
                 )
                 .values(updated_at=now)
+            )
+            # 摘要登记与终态一起提交；周期扫描还能补足进程退出或旧消息的触发。
+            from chainscope_research.memory.storage.summaries import SummaryStore
+
+            SummaryStore(self.engine, settings=self.settings).enqueue(
+                context, conversation_id, connection=connection
             )
             return result
 

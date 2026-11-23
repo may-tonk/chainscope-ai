@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from chainscope_research.memory.settings import load_memory_settings
+from chainscope_research.memory.storage.checkpoints import CheckpointManager
 from chainscope_research.memory.storage.conversations import (
     ConversationStore,
     MemoryStoreError,
@@ -110,6 +111,7 @@ def create_app(
     chat_application=None,
     memory_store=None,
     memory_settings=None,
+    memory_checkpoints=None,
 ) -> FastAPI:
     """创建网站后端。参数都不传时从 .env 读取；测试时传入测试库、临时密钥等。"""
     config = config or load_app_config()
@@ -131,6 +133,8 @@ def create_app(
             yield
         finally:
             await application.state.memory_chat.close()
+            if owns_checkpoints:
+                await memory_checkpoints.close()
             if owns_engine:
                 if memory_engine is not None:
                     await asyncio.to_thread(memory_engine.dispose)
@@ -147,6 +151,13 @@ def create_app(
     # 独立聊天资源不读取用户历史、不运行研究工具，也不在启动时调用模型。
     app.state.chat = ChatService(load_chat_settings(), chat_application)
     settings = memory_settings or load_memory_settings()
+    owns_checkpoints = (
+        memory_checkpoints is None
+        and profile is not None
+        and settings.checkpoint.enabled
+    )
+    if owns_checkpoints:
+        memory_checkpoints = CheckpointManager(profile, settings)
     memory_engine = None
     initializer = None
     if memory_store is None and hasattr(engine, "dialect"):
@@ -168,13 +179,13 @@ def create_app(
                                 "SELECT version_num FROM research.memory_alembic_version"
                             )
                         )
-                        != "mem0001"
+                        != "mem0002"
                     ):
                         raise MemoryStoreError("DATABASE_FAILURE")
 
             initializer = initialize_memory
     app.state.memory_chat = PersistentChatService(
-        memory_store, settings, app.state.chat, initializer
+        memory_store, settings, app.state.chat, initializer, memory_checkpoints
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.allowed_hosts))
 
@@ -251,6 +262,16 @@ def create_app(
                 400,
                 "chat_history_too_large",
                 "当前会话超过上下文上限，请新建对话。",
+            ),
+            "CURRENT_MESSAGE_TOO_LARGE": (
+                400,
+                "chat_message_too_large",
+                "本条问题超过输入上限，请拆分后发送。",
+            ),
+            "CONTEXT_COMPACTION_PENDING": (
+                409,
+                "context_compaction_pending",
+                "正在整理较早的会话内容，问题已保留，请稍后重试。",
             ),
             "INVALID_INPUT": (400, "invalid_request", "请求参数不正确。"),
             "STALE_TURN": (409, "turn_changed", "该轮回复已结束或被新问题取代。"),

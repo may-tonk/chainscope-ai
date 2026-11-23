@@ -18,6 +18,8 @@ def main() -> None:
     uvicorn.run(
         "webapp.app:create_app",
         factory=True,
+        # 官方异步 PG saver 在 Windows 不支持 Proactor，使用明确的兼容循环工厂。
+        loop="chainscope_research.memory.services.async_runtime:create_loop",
         host="127.0.0.1",
         port=8000,
         # 不让 uvicorn 自己根据 X-Forwarded-For 改写来源 IP；
