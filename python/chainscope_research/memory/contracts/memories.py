@@ -87,6 +87,14 @@ class SourceEvidence(Contract):
     quote: OriginalText
 
 
+class MemorySourceTurn(Contract):
+    """服务端冻结的来源轮次及待核验引文。会话与轮次编号由调用方从存储取得。"""
+
+    conversation_id: UUID
+    turn_id: UUID
+    evidence: Annotated[tuple[SourceEvidence, ...], Field(min_length=1)]
+
+
 class CandidateFact(Contract):
     """提取阶段候选；临时或不确定内容可表示出来，但不能直接固化。"""
 
@@ -172,6 +180,8 @@ class MemoryVersionRecord(MemoryVersionReference):
     content: MemoryContent
     origin: Literal["automatic", "manual"]
     source_message_ids: tuple[UUID, ...] = ()
+    # 删除来源会话后保留版本；此标记由存储根据已解除关联的来源行派生。
+    source_detached: bool = False
     supersedes_version: PositiveInt | None = None
     created_at: AwareDatetime
 
@@ -181,8 +191,17 @@ class MemoryVersionRecord(MemoryVersionReference):
         expected = None if self.version == 1 else self.version - 1
         if self.supersedes_version != expected:
             raise ValueError("记忆版本必须指向紧邻的上一版本，首版不填替代版本")
-        if self.origin == "automatic" and not self.source_message_ids:
-            raise ValueError("自动记忆必须有来源消息")
+        if self.origin == "automatic" and not (
+            self.source_message_ids or self.source_detached
+        ):
+            raise ValueError("自动记忆必须有来源消息或已解除的历史来源")
         if len(set(self.source_message_ids)) != len(self.source_message_ids):
             raise ValueError("来源消息不能重复")
         return self
+
+
+class MemoryMutationResult(Contract):
+    """业务提交的版本引用；重放返回原引用，当前状态由读接口独立核验。"""
+
+    target: MemoryVersionReference
+    replayed: bool = False

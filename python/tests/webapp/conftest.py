@@ -45,8 +45,9 @@ def account_memory_dependency():
                     sa.text("SELECT version_num FROM research.memory_alembic_version")
                 )
             if revision:
-                if revision not in {"mem0001", "mem0002"}:
+                if revision not in {"mem0001", "mem0002", "mem0003"}:
                     pytest.fail("测试库 Memory 版本超出账户夹具已知范围，未清理")
+                # 新版先检查长期记忆和待清理事件为空，才能进入账户重建测试。
                 for table in (
                     "conversations",
                     "conversation_turns",
@@ -54,7 +55,21 @@ def account_memory_dependency():
                     "conversation_summaries",
                     *(
                         ("memory_jobs", "checkpoint_cleanup")
-                        if revision == "mem0002"
+                        if revision in {"mem0002", "mem0003"}
+                        else ()
+                    ),
+                    *(
+                        (
+                            "memory_user_state",
+                            "memories",
+                            "memory_versions",
+                            "memory_sources",
+                            "memory_entities",
+                            "memory_tombstones",
+                            "memory_suppressions",
+                            "memory_index_outbox",
+                        )
+                        if revision == "mem0003"
                         else ()
                     ),
                 ):

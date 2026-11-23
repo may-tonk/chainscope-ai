@@ -29,12 +29,11 @@ def memory_engines():
     try:
         with migrator.connect() as connection:
             require_identity(connection, profile, "migrator")
-            assert (
-                connection.scalar(
-                    sa.text("SELECT version_num FROM research.memory_alembic_version")
-                )
-                == "mem0002"
+            # 会话、摘要和 checkpoint 夹具覆盖当前与升级前的兼容结构。
+            revision = connection.scalar(
+                sa.text("SELECT version_num FROM research.memory_alembic_version")
             )
+            assert revision in {"mem0002", "mem0003"}
         with runtime.connect() as connection:
             assert not require_identity(connection, profile)["can_create"]
         yield migrator, runtime
@@ -72,6 +71,16 @@ def memory_store(memory_engines):
                 sa.text("DELETE FROM public.app_users WHERE user_id IN (:a,:b)"),
                 {"a": ids[0], "b": ids[1]},
             )
+            # 本地测试没有写外部索引，只按本例账号清除级联留下的索引待办。
+            if connection.exec_driver_sql(
+                "SELECT to_regclass('research.memory_index_outbox') IS NOT NULL"
+            ).scalar_one():
+                connection.execute(
+                    sa.text(
+                        "DELETE FROM research.memory_index_outbox WHERE user_id IN (:a,:b)"
+                    ),
+                    {"a": ids[0], "b": ids[1]},
+                )
         # 删除触发器留下持久清理记录；夹具只消费本例用户的记录，避免污染其他模块。
         import psycopg
         from langgraph.checkpoint.postgres import PostgresSaver

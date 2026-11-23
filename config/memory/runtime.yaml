@@ -6,21 +6,28 @@ database:
   pool_timeout_seconds: 10      # 等待空闲连接的上限。
   connect_timeout_seconds: 5    # 建立数据库连接的上限。
   statement_timeout_ms: 10000   # 单条数据库语句执行上限，单位毫秒。
-  lock_timeout_ms: 5000         # 等待数据库锁的上限，不得超过语句上限。
+  lock_timeout_ms: 5000  # 等待数据库锁的上限，不得超过语句上限。
+
 history:
   title_characters: 48          # 由首条问题生成标题时保留的字符数，结构上限为 160。
   poll_seconds: 2               # 读取到未结束轮次时的前端刷新间隔，由 API 返回给页面。
   page_size: 100                # 页面每批读取的消息数量。
   max_page_size: 500            # 对外分页请求允许的最大数量。
   max_context_messages: 100     # 摘要接入前的完整上下文上限，超过明确拒绝，不静默截断。
+
+
 stream:
   flush_characters: 512         # 累积到此字符数立即落库并交付正文。
   flush_interval_seconds: 0.25  # 未达到字符水位时也按此间隔落库。
   cleanup_timeout_seconds: 5    # 断连后的状态收尾等待上限。
   database_parallelism: 10      # 当前实例实际数据库线程操作的并发上限。
+
+
 recovery:
   heartbeat_seconds: 10         # 即使模型暂无正文，也更新运行轮次心跳。
   stale_after_seconds: 60       # 超过该时间无心跳的轮次标记为进程中断，保留已存正文。
+
+
 summary:
   enabled: true                # 控制自动摘要；关闭后仍可使用已保存的有效摘要。
   trigger_turns: 12             # 未覆盖的已结束轮次超过此数时触发。
@@ -30,10 +37,17 @@ summary:
   chunk_characters: 10000       # 超长来源分块递进摘要，每块结果可保存 checkpoint。
   wait_seconds: 8               # 新问题超预算时等待后台摘要的上限。
   poll_seconds: 0.25            # 有界等待时读取摘要版本的间隔。
+
+
 checkpoint:
   enabled: true                # 主决策图和摘要图使用官方异步 PostgreSQL saver。
   pool_size: 5                 # 每个进程/事件循环的独立异步池上限。
   pool_timeout_seconds: 10      # 等待 checkpoint 连接的上限。
+
+
+
+
+
 jobs:
   concurrency: 2               # Linux Celery Worker 并发，不与前台模型共享计数。
   lease_seconds: 120           # 作业执行资格，过期后允许重新领取。
@@ -49,3 +63,9 @@ jobs:
   broker_connect_timeout_seconds: 5 # Redis 建连等待，与模型请求时间上限分别维护。
   broker_socket_timeout_seconds: 10 # Broker 读写等待，不作为模型作业租约。
   broker_startup_retries: 3      # 进程启动连接重试次数，不增加模型调用预算。
+outbox:
+  lease_seconds: 120              # 领取资格保留时间，单位秒，由 PG 时钟判断。
+  heartbeat_seconds: 20           # 正在调用索引执行器时的续租间隔，单位秒。
+  max_attempts: 3                 # 新业务事件或显式修复的一轮预算，含首次。账户级联事件沿用数据库默认值。
+  retry_delays_seconds: [30, 120]  # 临时错误的退避秒数；剩余尝试多于列表时沿用第一档。
+  dispatch_batch: 20             # 单次扫描返回的编号数以及收尾的过期租约数上限。

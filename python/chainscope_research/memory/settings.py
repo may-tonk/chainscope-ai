@@ -84,6 +84,7 @@ class MemorySettings(Contract):
     summary: "SummarySettings"
     checkpoint: "CheckpointSettings"
     jobs: "JobSettings"
+    outbox: "OutboxSettings"
 
     @model_validator(mode="after")
     def check_durable_summary(self) -> Self:
@@ -152,6 +153,25 @@ class JobSettings(Contract):
             raise ValueError("作业退避必须覆盖每次允许的重试")
         if self.lease_seconds < self.heartbeat_seconds * 3:
             raise ValueError("租约至少应为心跳间隔的三倍")
+        return self
+
+
+class OutboxSettings(Contract):
+    """索引投递的批量、租约与有限重试预算，与摘要模型作业独立。"""
+
+    lease_seconds: int = Field(ge=3, le=1800)
+    heartbeat_seconds: int = Field(ge=1, le=120)
+    max_attempts: int = Field(ge=1, le=10)
+    retry_delays_seconds: tuple[int, ...] = Field(min_length=1, max_length=9)
+    dispatch_batch: int = Field(ge=1, le=100)
+
+    @model_validator(mode="after")
+    def check_lease_and_delays(self) -> Self:
+        """校验续租与退避时间；旧事件保留已登记的次数上限。"""
+        if self.lease_seconds < self.heartbeat_seconds * 3:
+            raise ValueError("Outbox 租约至少应为心跳间隔的三倍")
+        if any(delay < 1 or delay > 86400 for delay in self.retry_delays_seconds):
+            raise ValueError("Outbox 退避秒数超出范围")
         return self
 
 

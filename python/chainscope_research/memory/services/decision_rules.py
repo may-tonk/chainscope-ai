@@ -15,6 +15,7 @@ from chainscope_research.memory.contracts.memories import (
     DecisionBatch,
     MemoryVersionRecord,
     NoopDecision,
+    SourceEvidence,
     UpdateDecision,
 )
 
@@ -30,23 +31,33 @@ def validate_source_evidence(
     messages 必须是服务端从当前会话加载的允许来源，而非模型提交的消息记录。
     这里只检查可追溯性，原文是否确实支持候选语义仍需提取与裁决流程判断。
     """
+    validate_source_quotes(
+        candidate.evidence, messages, latest_user_message_id=latest_user_message_id
+    )
+
+
+def validate_source_quotes(
+    evidence: tuple[SourceEvidence, ...],
+    messages: tuple[MessageRecord, ...],
+    *,
+    latest_user_message_id: UUID,
+) -> None:
+    """复用候选引文校验。输入来自存储核准的消息，结果为通过或明确拒绝。"""
     by_id = {message.message_id: message for message in messages}
     if len(by_id) != len(messages):
         raise ValueError("允许来源中的消息编号不能重复")
     latest = by_id.get(latest_user_message_id)
     if latest is None or latest.role != "user":
         raise ValueError("最新来源必须是已加载的用户消息")
-    if not any(
-        item.message_id == latest_user_message_id for item in candidate.evidence
-    ):
+    if not any(item.message_id == latest_user_message_id for item in evidence):
         raise ValueError("候选必须引用当前最新用户消息，不能仅从旧上下文重建")
-    for evidence in candidate.evidence:
-        source = by_id.get(evidence.message_id)
+    for item in evidence:
+        source = by_id.get(item.message_id)
         if (
             source is None
             or source.role != "user"
             or source.conversation_id != latest.conversation_id
-            or evidence.quote not in source.content
+            or item.quote not in source.content
         ):
             raise ValueError("候选来源必须是当前会话允许引用的真实用户原文")
 

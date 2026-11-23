@@ -173,14 +173,11 @@ def create_app(
 
                 with memory_engine.connect() as connection:
                     require_identity(connection, profile)
-                    if (
-                        connection.scalar(
-                            text(
-                                "SELECT version_num FROM research.memory_alembic_version"
-                            )
-                        )
-                        != "mem0002"
-                    ):
+                    revision = connection.scalar(
+                        text("SELECT version_num FROM research.memory_alembic_version")
+                    )
+                    # mem0003 新增长期存储，会话与摘要仍沿用 mem0002 的读写合同。
+                    if revision not in {"mem0002", "mem0003"}:
                         raise MemoryStoreError("DATABASE_FAILURE")
 
             initializer = initialize_memory

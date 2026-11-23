@@ -288,6 +288,10 @@ def test_memory_migration_respects_caller_transaction(memory_engines):
         try:
             config = migration_config("test")
             config.attributes["connection"] = connection
+            # 回滚后的新连接应读到进入测试时的实际版本。
+            revision = connection.scalar(
+                sa.text("SELECT version_num FROM research.memory_alembic_version")
+            )
             command.downgrade(config, "base")
             assert (
                 connection.scalar(
@@ -302,7 +306,7 @@ def test_memory_migration_respects_caller_transaction(memory_engines):
             connection.scalar(
                 sa.text("SELECT version_num FROM research.memory_alembic_version")
             )
-            == "mem0002"
+            == revision
         )
         assert connection.scalar(
             sa.text("SELECT to_regclass('research.conversations') IS NOT NULL")

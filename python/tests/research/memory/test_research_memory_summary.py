@@ -13,13 +13,23 @@ from chainscope_research.memory.agent.session_summary import (
     validate_summary,
 )
 from chainscope_research.memory.contracts.conversations import SendMessageInput
+from chainscope_research.memory.contracts.memories import (
+    MemoryContent,
+    MemorySourceTurn,
+    SourceEvidence,
+)
 from chainscope_research.memory.services.async_runtime import run_async
+from chainscope_research.memory.services.long_term_memory import LongTermMemoryService
+from chainscope_research.memory.services.outbox import OutboxProcessor
 from chainscope_research.memory.services.session_context import SessionContextService
 from chainscope_research.memory.settings import load_memory_settings
+from chainscope_research.memory.storage.checkpoints import thread_id
 from chainscope_research.memory.storage.conversations import (
     ConversationStore,
     MemoryStoreError,
 )
+from chainscope_research.memory.storage.memories import LongTermMemoryStore
+from chainscope_research.memory.storage.outbox import OutboxStore
 from chainscope_research.memory.storage.summaries import SummaryStore
 from chainscope_research.memory.tasks.summary import execute_job
 from chainscope_research.model.factory import ModelCallError
@@ -237,6 +247,139 @@ def test_real_summary_worker_commits_then_context_uses_tail(memory_store):
     assert request.session_summary and len(request.messages) == 3
     assert request.messages[0].content.startswith("第2轮")
     assert request.messages[-1].content == "现在继续"
+
+
+def test_summary_long_term_memory_and_index_cleanup_share_the_database(memory_store):
+    """同一用户走完真实摘要、记忆版本和删除链路；供应商模型与索引使用本地替身。"""
+    base, user, other, migrator = memory_store
+    with base.engine.connect() as connection:
+        revision = connection.exec_driver_sql(
+            "SELECT version_num FROM research.memory_alembic_version"
+        ).scalar_one()
+    if revision != "mem0003":
+        pytest.skip("requires the mem0003 test schema")
+
+    summary_store, conversation = conversation_with_turns(base, user)
+    source, *_ = base.list_messages(user, conversation.conversation_id)
+    profile = load_profile("test")
+    with base.engine.connect() as connection:
+        summary_job = connection.execute(
+            sa.text(
+                "SELECT job_id FROM research.memory_jobs WHERE conversation_id=:cid"
+            ),
+            {"cid": conversation.conversation_id},
+        ).scalar_one()
+    model = LocalSummaryModel()
+    assert (
+        execute_job(
+            ROOT, profile, summary_store.settings, "summary", summary_job, model=model
+        )
+        == "finished"
+    )
+    assert model.calls > 0
+    summary, tail = summary_store.read_context(user, conversation.conversation_id)
+    assert summary["version"] == 1 and [item["sequence"] for item in tail] == [5, 6]
+
+    memories = LongTermMemoryStore(base.engine, settings=base.settings)
+    service = LongTermMemoryService(memories)
+    outbox = OutboxStore(memories)
+    points = set()
+
+    def apply(work):
+        """只以版本 Point ID 模拟索引行为，成功返回表示该点变化已应用。"""
+        if work.operation == "upsert":
+            points.add(work.target.point_id)
+        else:
+            points.discard(work.target.point_id)
+        return True
+
+    processor = OutboxProcessor(outbox, apply)
+
+    def sync_pending():
+        """只执行本测试账号的待办并核对可领取事件的最终状态。"""
+        for identifier in outbox.scan():
+            if outbox.inspect(identifier).user_id == user.user_id:
+                result = processor.process(identifier, "memory-acceptance")
+                assert result is not None and result.status == "synced"
+
+    quote = source.content[:50]
+    payload = MemoryContent(text=quote, category="research_background")
+    first = service.add(
+        user,
+        payload,
+        operation_id=uuid4(),
+        source=MemorySourceTurn(
+            conversation_id=conversation.conversation_id,
+            turn_id=source.turn_id,
+            evidence=(SourceEvidence(message_id=source.message_id, quote=quote),),
+        ),
+    ).target
+    assert service.get_current(user, first.memory_id).source_message_ids == (
+        source.message_id,
+    )
+    with pytest.raises(MemoryStoreError, match="^NOT_FOUND$"):
+        service.get_current(other, first.memory_id)
+    sync_pending()
+    assert points == {first.point_id}
+
+    # 删除来源会话要清理现有摘要图快照，同时保留已经形成的跨会话记忆。
+    key = thread_id(user.user_id, conversation.conversation_id, "summary", summary_job)
+    with base.engine.connect() as connection:
+        assert connection.execute(
+            sa.text("""
+            SELECT EXISTS (SELECT 1 FROM research_checkpoint.checkpoints WHERE thread_id=:tid)
+        """),
+            {"tid": key},
+        ).scalar_one()
+    owned = base.get_conversation(user, conversation.conversation_id)
+    base.delete_conversation(
+        user, owned.conversation_id, expected_revision=owned.revision
+    )
+    assert service.get_current(user, first.memory_id).source_detached
+    with base.engine.connect() as connection:
+        cleanup = connection.execute(
+            sa.text(
+                "SELECT cleanup_id FROM research.checkpoint_cleanup WHERE conversation_id=:cid"
+            ),
+            {"cid": conversation.conversation_id},
+        ).scalar_one()
+    assert (
+        execute_job(ROOT, profile, summary_store.settings, "cleanup", cleanup)
+        == "finished"
+    )
+    with base.engine.connect() as connection:
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            assert not connection.execute(
+                sa.text(f"""
+                SELECT EXISTS (SELECT 1 FROM research_checkpoint.{table} WHERE thread_id=:tid)
+            """),
+                {"tid": key},
+            ).scalar_one()
+
+    corrected = MemoryContent(text="更正后的研究背景", category="research_background")
+    second = service.update(user, first, corrected, operation_id=uuid4()).target
+    sync_pending()
+    assert points == {second.point_id}
+    service.delete(user, second, operation_id=uuid4())
+    with pytest.raises(MemoryStoreError, match="^MEMORY_SUPPRESSED$"):
+        service.add(user, corrected, operation_id=uuid4())
+    sync_pending()
+    assert points == set()
+    third = service.restore_confirmed(user, second, operation_id=uuid4()).target
+    assert third.memory_id == first.memory_id and third.version == 3
+    sync_pending()
+    assert points == {third.point_id}
+
+    # 注销级联删除 PG 记录后，索引清理继续仅依赖精准目标编号。
+    with migrator.begin() as connection:
+        connection.execute(
+            sa.text("DELETE FROM public.app_users WHERE user_id=:uid"),
+            {"uid": user.user_id},
+        )
+    with pytest.raises(MemoryStoreError, match="^NOT_FOUND$"):
+        service.get_current(user, third.memory_id)
+    sync_pending()
+    assert points == set()
 
 
 def test_worker_resumes_checkpoint_after_mid_batch_failure(memory_store):
