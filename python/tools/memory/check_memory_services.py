@@ -18,6 +18,8 @@ import yaml
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
+from chainscope_research.memory.storage.qdrant_index import prepare_collection
+
 # 工具归入 python/tools/memory 后，根目录需要再向上一层；不依赖当前工作目录。
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = Path(os.environ["LOCALAPPDATA"]) / "ChainScope/memory"
@@ -56,51 +58,8 @@ def client(write=True):
 
 
 def ensure_collection(connection, name):
-    """为指定集合 name 创建缺失的集合或索引，无返回值，会产生服务端写操作。
-
-    既有向量维度或距离不匹配时停止，不能删除集合重建。已有索引不自动迁移，
-    索引配置变更需要单独设计重建流程，不能把本函数当作完整 schema 迁移器。
-    """
-    if not connection.collection_exists(name):
-        connection.create_collection(
-            collection_name=name,
-            vectors_config={
-                "dense": models.VectorParams(
-                    size=1024, distance=models.Distance.COSINE, on_disk=True
-                )
-            },
-            hnsw_config=models.HnswConfigDiff(on_disk=True),
-        )
-    found = connection.get_collection(name)
-    dense = found.config.params.vectors.get("dense")
-    if dense is None or dense.size != 1024 or dense.distance != models.Distance.COSINE:
-        raise ValueError("Existing collection has an incompatible vector contract")
-    # user_id 的 tenant 标记用于检索优化，不替代后端身份验证或显式查询过滤。
-    # 文本全文索引负责 BM25；地址等结构化字段不依赖分词或向量近似匹配。
-    indexes = {
-        "user_id": models.KeywordIndexParams(
-            type=models.KeywordIndexType.KEYWORD, is_tenant=True
-        ),
-        "memory_id": models.PayloadSchemaType.KEYWORD,
-        "memory_version": models.PayloadSchemaType.INTEGER,
-        "status": models.PayloadSchemaType.KEYWORD,
-        "chains": models.PayloadSchemaType.KEYWORD,
-        "addresses": models.PayloadSchemaType.KEYWORD,
-        "entity_keys": models.PayloadSchemaType.KEYWORD,
-        "entity_tags": models.PayloadSchemaType.KEYWORD,
-        "index_revision": models.PayloadSchemaType.KEYWORD,
-        "memory_text": models.TextIndexParams(
-            type=models.TextIndexType.TEXT,
-            tokenizer=models.TokenizerType.MULTILINGUAL,
-            lowercase=True,
-            scoring=True,  # 开启 BM25 排序，仅创建文本过滤索引不足以支持词法排名。
-        ),
-    }
-    for field, schema in indexes.items():
-        if field not in found.payload_schema:
-            connection.create_payload_index(
-                name, field_name=field, field_schema=schema, wait=True
-            )
+    """显式准备环境工具指定的集合，复用与业务相同的过滤和 BM25 结构。"""
+    prepare_collection(connection, name, 1024)
 
 
 def scope():

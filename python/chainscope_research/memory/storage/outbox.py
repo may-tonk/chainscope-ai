@@ -268,6 +268,47 @@ class OutboxStore:
         )
         return repaired
 
+    def compensate_late_upsert(self, event: MemoryOutboxRecord) -> None:
+        """旧 upsert 可能晚于清理落地，只重新登记其精确旧点的有限清理。"""
+        if event.operation != "upsert":
+            raise ValueError("只补偿迟到的索引写入")
+        params = {
+            "uid": event.user_id,
+            "generation": event.memory_generation,
+            "mid": event.target.memory_id,
+            "version": event.target.version,
+            "point_id": event.target.point_id,
+            "operation": "purge",
+            "budget": self.settings.max_attempts,
+        }
+        with self.memories.memory_transaction() as connection:
+            candidate = {
+                **params,
+                "user_id": params["uid"],
+                "memory_generation": params["generation"],
+                "memory_id": params["mid"],
+            }
+            if not self._applicable(connection, candidate):
+                return
+            # 确认外部 upsert 已发出后才补偿；旧清理若还在执行则作废其令牌。
+            # 不增加已给出的总预算，失败行继续等待运维修复。
+            connection.execute(
+                sa.text("""
+                INSERT INTO research.memory_index_outbox AS existing
+                    (user_id,memory_generation,memory_id,version,point_id,operation,max_attempts,last_error_code)
+                VALUES (:uid,:generation,:mid,:version,:point_id,'purge',:budget,'INDEX_LATE_WRITE')
+                ON CONFLICT (user_id,memory_generation,memory_id,version,operation)
+                DO UPDATE SET status = CASE WHEN existing.attempt_count < existing.max_attempts
+                                           THEN 'pending' ELSE 'failed_sync' END,
+                    lease_token = NULL, worker_id = NULL, lease_expires_at = NULL,
+                    next_retry_at = NULL, last_error_code = 'INDEX_LATE_WRITE',
+                    updated_at = clock_timestamp()
+                WHERE existing.point_id = EXCLUDED.point_id
+                    AND existing.status IN ('processing', 'synced', 'obsolete')
+            """),
+                params,
+            )
+
     @staticmethod
     def _lock_lease(connection, event_id: UUID, token: UUID):
         """先取得行锁，再用数据库实际时钟比较令牌，锁等待不能延长租约。"""

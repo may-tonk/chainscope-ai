@@ -1,4 +1,4 @@
-# 用途：Memory 基础服务的非秘密连接合同；业务记忆流程将在后续步骤接入。
+# 用途：Memory 索引与 Embedding 的非秘密连接和检索参数。
 # Memory 配置集中在 config/memory，按服务或业务职责逐步增加文件。
 # 凭证由环境或用户私有运行目录读取，不在 YAML 中保存真实值。
 qdrant:
@@ -15,6 +15,7 @@ qdrant:
     test: chainscope_memory_test_v1
   # 模型、维度、分词或索引规则改变时需新建版本并重建，不能混用旧向量。
   index_revision: text-v4-1024-bm25-multilingual-v1
+  timeout_seconds: 20  # Qdrant 单次请求时限，单位秒。
 embedding:
   provider: dashscope
   # 保存变量名称而不保存真实值；是否有免费额度由云端账号和模型决定。
@@ -31,3 +32,8 @@ postgresql:
   checkpoint_schema: research_checkpoint
   # 复用现有 development/test profile，继续 TLS verify-full、运行与迁移账号分离。
   profiles: [development, test]
+retrieval:
+  channel_limit: 30   # 每路独立召回上限，留出 PG 过滤旧版本之后的候选空间。
+  result_limit: 8     # 每次对外给出的有效记忆条数。
+  rrf_k: 60          # 文本候选的倒数排名融合参数，越大越接近等权。
+  max_entities: 12   # 单次接收的显式链地址配对上限。

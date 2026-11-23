@@ -12,7 +12,6 @@ import math
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -21,6 +20,8 @@ from check_memory_services import client as qdrant_client
 from check_memory_services import ensure_collection, scope
 from dotenv import dotenv_values
 from qdrant_client import models
+
+from chainscope_research.memory.model.embedding import embedding_endpoint as endpoint
 
 # 本文件与检索校验工具同处 python/tools/memory；从文件位置定位仓库配置。
 ROOT = Path(__file__).resolve().parents[3]
@@ -104,39 +105,6 @@ def verify_retrieval(vectors, documents):
         if connection.collection_exists(collection):
             connection.delete_collection(collection)
         connection.close()
-
-
-def endpoint(value):
-    """把控制台 Host 或 Base URL 规范化为 HTTPS 兼容接口地址，不发起网络请求。
-
-    拒绝用户信息、查询参数、未知域名和非标准端口，避免把认证头发给错误服务。
-    仅补齐省略的协议与标准路径，不猜测业务空间 ID，也不自动切换地域。
-    """
-    value = value.strip().rstrip("/")
-    if "://" not in value:
-        value = "https://" + value
-    parsed = urlsplit(value)
-    host = parsed.hostname or ""
-    allowed = host.endswith(".maas.aliyuncs.com") or host in {
-        "dashscope.aliyuncs.com",
-        "dashscope-intl.aliyuncs.com",
-        "dashscope-us.aliyuncs.com",
-    }
-    if (
-        parsed.scheme != "https"
-        or not allowed
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or parsed.port not in (None, 443)
-    ):
-        raise ValueError("Use the official Alibaba Cloud API Host from your workspace")
-    if not parsed.path or parsed.path == "/":
-        value += "/compatible-mode/v1"
-    elif parsed.path != "/compatible-mode/v1":
-        raise ValueError("Expected the OpenAI-compatible /compatible-mode/v1 base path")
-    return value
 
 
 def main():

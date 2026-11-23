@@ -124,6 +124,16 @@ class LongTermMemoryService:
             self._check_scope(connection, context)
             return self.store.for_entity(connection, context, entity, limit=limit)
 
+    def verify_current(
+        self,
+        context: MemoryUserContext,
+        targets: tuple[MemoryVersionReference, ...],
+    ) -> dict[MemoryVersionReference, MemoryVersionRecord]:
+        """以同一个 PG 快照重新校验候选、所有权、当前代次与精确版本。"""
+        with self.store.memory_transaction(read_only=True) as connection:
+            self._check_scope(connection, context)
+            return self.store.verify_current(connection, context, targets)
+
     def _head(
         self,
         connection,

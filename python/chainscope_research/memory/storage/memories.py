@@ -172,6 +172,35 @@ class LongTermMemoryStore(ConversationStore):
         ).mappings()
         return tuple(_version(row) for row in rows)
 
+    def verify_current(
+        self,
+        connection,
+        context: MemoryUserContext,
+        targets: tuple[MemoryVersionReference, ...],
+    ) -> dict[MemoryVersionReference, MemoryVersionRecord]:
+        """单次查回有效当前版，拒绝同一记忆的旧候选，不把旧命中替换成新版本。"""
+        expected = {(ref.memory_id, ref.version): ref for ref in targets}
+        if not expected:
+            return {}
+        rows = connection.execute(
+            sa.text(
+                _VERSION_QUERY
+                + """
+                AND v.status = 'active' AND m.memory_id = ANY(CAST(:ids AS uuid[]))
+            """
+            ),
+            {
+                **_scope(context),
+                "ids": list(dict.fromkeys(ref.memory_id for ref in targets)),
+            },
+        ).mappings()
+        found = {}
+        for row in rows:
+            ref = expected.get((row["memory_id"], row["version"]))
+            if ref is not None:
+                found[ref] = _version(row)
+        return found
+
     def replay(
         self, connection, context: MemoryUserContext, operation_id: UUID, digest: bytes
     ) -> MemoryVersionReference | None:
