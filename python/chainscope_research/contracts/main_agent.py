@@ -8,6 +8,11 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, model_validator
 
 from chainscope_research.contracts.common import Contract, NonEmptyText, PositiveInt
+from chainscope_research.contracts.tools import (
+    LookupBlockEventsInput,
+    LookupTransactionEventsInput,
+    RecentTransferEventsInput,
+)
 
 
 class ConversationMessage(Contract):
@@ -69,11 +74,43 @@ class DelegateAction(Contract):
     tasks: Annotated[tuple[DelegationTask, ...], Field(min_length=1, max_length=6)]
 
 
+class LatestTransferSelector(RecentTransferEventsInput):
+    """最新记录入口从可信采集任务匹配代币，不接收任务权限。"""
+
+    selector: Literal["latest_by_token"]
+
+
+class TransactionEventSelector(LookupTransactionEventsInput):
+    """按可信链标识和交易哈希定位正式事件。"""
+
+    selector: Literal["by_transaction"]
+
+
+class BlockEventSelector(LookupBlockEventsInput):
+    """按可信链标识和区块哈希定位正式事件。"""
+
+    selector: Literal["by_block"]
+
+
+EventSelector = Annotated[
+    LatestTransferSelector | TransactionEventSelector | BlockEventSelector,
+    Field(discriminator="selector"),
+]
+
+
+class QueryEventsAction(Contract):
+    """主 Agent 对事件明细的结构化请求；服务端决定实际调用及权限。"""
+
+    kind: Literal["query_events"]
+    query: EventSelector
+
+
 class MainDecision(Contract):
     """由同源 Pydantic schema 校验的模型决策，不包含权限、身份和任意代码。"""
 
     action: Annotated[
-        ReplyAction | ClarifyAction | DelegateAction, Field(discriminator="kind")
+        ReplyAction | ClarifyAction | QueryEventsAction | DelegateAction,
+        Field(discriminator="kind"),
     ]
 
 
@@ -88,7 +125,7 @@ class DecisionEvent(Contract):
 
     type: Literal["decision.ready"] = "decision.ready"
     decision: MainDecision
-    dispatch_status: Literal["not_requested", "not_connected"]
+    dispatch_status: Literal["not_requested", "not_connected", "query_requested"]
 
 
 class TextDeltaEvent(Contract):

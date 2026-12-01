@@ -73,6 +73,40 @@ describe("主 LLM SSE", () => {
     ]);
   });
 
+  it("接受事件查询决策，继续交付同一轮的流式正文", async () => {
+    // 真实解析器必须先接受新决策类型，后续正文才能到达聊天页面。
+    setCsrfToken("test-csrf");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        response(
+          frame(1, { type: "turn.started" }) +
+            frame(2, {
+              type: "decision.ready",
+              decision: { action: { kind: "query_events" } },
+              dispatch_status: "query_requested",
+            }) +
+            frame(3, { type: "message.delta", text: "测试事件明细" }) +
+            frame(4, { type: "turn.completed", text: "测试事件明细" })
+        )
+      )
+    );
+    const events: ChatEvent[] = [];
+    await streamChat(
+      { messages: [{ role: "user", content: "最近 5 条转账" }] },
+      new AbortController().signal,
+      (event) => events.push(event)
+    );
+    expect(events[1]?.payload).toMatchObject({
+      type: "decision.ready",
+      dispatch_status: "query_requested",
+    });
+    expect(events.at(-1)?.payload).toEqual({
+      type: "turn.completed",
+      text: "测试事件明细",
+    });
+  });
+
   it("已有正文却提前断线时失败，不自动重新请求或伪造完成", async () => {
     setCsrfToken("test-csrf");
     const fetch = vi

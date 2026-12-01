@@ -135,6 +135,7 @@ def create_app(
             yield
         finally:
             await application.state.memory_chat.close()
+            await event_queries.aclose()
             if owns_checkpoints:
                 await memory_checkpoints.close()
             if owns_engine:
@@ -150,8 +151,14 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.webapp = WebContext(engine, keys, config, mailer)
-    # 独立聊天资源不读取用户历史、不运行研究工具，也不在启动时调用模型。
-    app.state.chat = ChatService(load_chat_settings(), chat_application)
+    # 只读查询和主模型均按需装配，授权来自网站配置与登录会话。
+    from .services.research_events import WebEventQueries
+
+    chat_settings = load_chat_settings()
+    event_queries = WebEventQueries(chat_settings.shared_event_job_ids, keys.session)
+    app.state.chat = ChatService(
+        chat_settings, chat_application, query_events=event_queries
+    )
     settings = memory_settings or load_memory_settings()
     owns_checkpoints = (
         memory_checkpoints is None

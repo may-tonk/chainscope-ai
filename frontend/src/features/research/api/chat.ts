@@ -62,10 +62,11 @@ export function parseChatEvent(text: string): ChatEvent {
       if (
         !action ||
         typeof action !== "object" ||
-        !["reply", "clarify", "delegate"].includes(
+        // 事件查询与研究分派共享已有的决策事件和流式正文。
+        !["reply", "clarify", "delegate", "query_events"].includes(
           String((action as Record<string, unknown>).kind)
         ) ||
-        !["not_requested", "not_connected"].includes(String(p.dispatch_status))
+        !["not_requested", "not_connected", "query_requested"].includes(String(p.dispatch_status))
       )
         throw protocolError();
       break;

@@ -1,4 +1,4 @@
-"""四个工具的隔离数据库测试：不连接业务库，不迁移生产表，不调用模型。
+"""数据工具的隔离数据库测试，不连接业务库或调用真实模型。
 
 SQLite 仅用于查询逻辑/事务/合同的确定性测试；真实 MySQL 冒烟另外记录。
 """
@@ -18,8 +18,14 @@ from pydantic import SecretStr
 
 from chainscope import models
 from chainscope_research.agent.tools.data_tools import create_data_tools
+from chainscope_research.application import MainAgentApplication
 from chainscope_research.bootstrap import build_analysis_application
 from chainscope_research.contracts.access import ToolGrant
+from chainscope_research.contracts.main_agent import (
+    ConversationMessage,
+    MainTurnContext,
+    MainTurnRequest,
+)
 from chainscope_research.contracts.periods import (
     AnalysisPeriods,
     ContextPeriod,
@@ -31,11 +37,13 @@ from chainscope_research.contracts.tools import (
     AnalyzeTokenActivityInput,
     LookupBlockEventsInput,
     LookupTransactionEventsInput,
+    RecentTransferEventsInput,
 )
 from chainscope_research.core.errors import ResearchRuntimeError
 from chainscope_research.core.prompt_loader import load_prompt_registry
 from chainscope_research.core.tool_settings import TOOL_IDS, load_analysis_settings
 from chainscope_research.storage.repositories.chain_facts import ToolStopped
+from webapp.services.research_events import WebEventQueries
 
 ROOT = Path(__file__).resolve().parents[3]
 TOKEN, A, B, C, ZERO = (
@@ -285,6 +293,120 @@ async def service(facts_engine):
     )
     yield app
     await app.aclose()
+
+
+@pytest.mark.asyncio
+async def test_recent_transfers_are_ordered_and_stay_within_grant(service):
+    """新入口读取正式窗口，去重交易与事件分别计数，越权和无匹配各有状态。"""
+    arguments = RecentTransferEventsInput(token="BEM", limit=8)
+    result = await service.execute("list_transfer_events", arguments, context())
+    assert result.outcome.status == "success", result.outcome
+    data = result.outcome.data
+    assert data.verified_through_block == "205"
+    assert result.metadata.sources[0].completed_through_block == "200"
+    assert [item.evidence.block_number for item in data.transfers] == [
+        "200",
+        "155",
+        "150",
+        "140",
+        "130",
+        "120",
+        "120",
+        "110",
+    ]
+    assert data.event_count == 8 and data.transaction_count == 7
+    assert [item.evidence.log_index for item in data.transfers[5:7]] == [1, 0]
+    assert data.transfers[0].amount == "0.00000888"
+    assert data.transfers[0].time_beijing.isoformat() == "2026-01-03T08:00:00+08:00"
+
+    denied = await service.execute(
+        "list_transfer_events", arguments, context(user="other")
+    )
+    assert denied.outcome.error.code == "permission_denied"
+    absent = await service.execute(
+        "list_transfer_events", RecentTransferEventsInput(token="missing"), context()
+    )
+    assert absent.outcome.status == "unsupported"
+
+
+@pytest.mark.asyncio
+async def test_main_agent_passes_shared_event_results_into_answer(facts_engine):
+    """用正常账号形状贯穿决策、查询和 SSE，并断言正文请求真的含工具结果。"""
+
+    class DecisionModel:
+        """固定测试决策，捕获正文请求用于验证工具结果。"""
+
+        async def decide(self, messages):
+            """模拟模型识别原句，并生成有 5 条数量限制的结构化决策。"""
+            assert "我们采集的 BEM 最近 5 条转账各是多少" in messages[-1].content
+            return (
+                '{"action":{"kind":"query_events","query":'
+                '{"selector":"latest_by_token","token":"BEM","limit":5}}}'
+            )
+
+        async def stream(self, messages):
+            """在真实正文调用处检查可信查询结果已传回，并输出一段测试正文。"""
+            prompt = messages[0].content
+            assert '"event_count": 5' in prompt
+            assert '"amount": "0.00000888"' in prompt
+            assert block_hash(9) in prompt
+            yield "以下是已采集的正式转账。"
+
+    events = WebEventQueries(("bem",), b"test-session-key", engine=facts_engine)
+    registry = load_prompt_registry(ROOT)
+    app = MainAgentApplication(
+        DecisionModel(),
+        registry.get("main_decision"),
+        registry.get("main_response"),
+        turn_timeout_seconds=10,
+        max_input_characters=32000,
+        query_events=events,
+    )
+    main_context = MainTurnContext(
+        user_id="ordinary-account",
+        session_id="conversation",
+        turn_id="turn",
+        request_revision=1,
+    )
+    request = MainTurnRequest(
+        messages=(
+            ConversationMessage(
+                role="user", content="我们采集的 BEM 最近 5 条转账各是多少"
+            ),
+        )
+    )
+
+    async def active_session():
+        """用当前会话身份复核模拟持久聊天路由的服务端检查。"""
+        return True
+
+    try:
+        output = [
+            event.payload
+            async for event in app.astream_turn(
+                request, main_context, query_authorize=active_session
+            )
+        ]
+        assert output[1].dispatch_status == "query_requested"
+        assert output[-1].type == "turn.completed"
+        assert "0.00000888" in output[-1].text
+        assert "5 条 Transfer 事件" in output[-1].text
+        assert block_hash(9) in output[-1].text
+
+        async def inactive_session():
+            """模型决策后登录撤销，查询数据不得进入正文。"""
+            return False
+
+        blocked = [
+            event.payload
+            async for event in app.astream_turn(
+                request, main_context, query_authorize=inactive_session
+            )
+        ]
+        assert blocked[-1].type == "turn.failed"
+        assert blocked[-1].code == "not_authenticated"
+    finally:
+        await events.aclose()
 
 
 def metric_map(data, index=0):

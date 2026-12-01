@@ -1,4 +1,4 @@
-"""四类分析工具的 YAML 合同与显式加载；不在导入时连接数据库。"""
+"""分析工具的 YAML 合同与显式加载；不在导入时连接数据库。"""
 
 from pathlib import Path
 from typing import Self
@@ -15,6 +15,7 @@ TOOL_IDS = frozenset(
     (
         "lookup_transaction_events",
         "lookup_block_events",
+        "list_transfer_events",
         "analyze_address_activity",
         "analyze_token_activity",
     )
@@ -43,9 +44,9 @@ class AnalysisSettings(Contract):
 
     @model_validator(mode="after")
     def check_tools(self) -> Self:
-        """要求四个能力均有明确策略，不缺项时偷偷使用默认限制。"""
+        """要求每个登记的能力都配置明确的执行策略。"""
         if set(self.tools) != TOOL_IDS:
-            raise ValueError("四个工具必须全部声明运行策略")
+            raise ValueError("每个工具必须声明运行策略")
         return self
 
 

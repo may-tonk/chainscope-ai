@@ -1,4 +1,4 @@
-"""四类工具的异步业务入口：授权、预算、只读事务、计算与安全结果统一处理。
+"""数据工具的异步业务入口：授权、预算、只读事务、计算与安全结果统一处理。
 
 不接受任意 SQL，不默认授予权限。同步驱动及精确计算在受限线程执行；等待超时
 不谎报数据库已经停止，执行资源仅在真实工作结束后归还。
@@ -9,7 +9,7 @@ import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from threading import Event
 from uuid import uuid4
 
@@ -33,6 +33,9 @@ from chainscope_research.contracts.tools import (
     AnalyzeAddressActivityInput,
     EventLookupData,
     LookupTransactionEventsInput,
+    RecentTransferData,
+    RecentTransferDetail,
+    RecentTransferEventsInput,
     SwapDetail,
     TokenActivityData,
     TransferDetail,
@@ -47,7 +50,7 @@ from chainscope_research.storage.repositories.chain_facts import (
 
 
 class AnalysisToolService:
-    """执行四个已定义能力；无会话记忆、无研究队列、无自动重试。"""
+    """执行已登记的只读工具，统一控制授权、并行、截止和资源释放。"""
 
     def __init__(
         self,
@@ -57,6 +60,7 @@ class AnalysisToolService:
         cursor: EventCursor,
         *,
         owns_engine=False,
+        token_aliases: tuple[tuple[str, int, str], ...] = (),
     ):
         """注入真实授权与数据资源；没有默认允许所有用户的构造路径。"""
         self.repository = repository
@@ -64,6 +68,7 @@ class AnalysisToolService:
         self.settings = settings
         self.cursor = cursor
         self.owns_engine = owns_engine
+        self.token_aliases = token_aliases
         self._pool = ThreadPoolExecutor(
             max_workers=settings.max_parallel_calls,
             thread_name_prefix="chainscope-analysis",
@@ -213,6 +218,10 @@ class AnalysisToolService:
                 }
             )
         except ResearchRuntimeError as error:
+            if error.code == "needs_input":
+                return result(
+                    {"status": "needs_input", "questions": (error.public_message,)}
+                )
             if error.code == "resource_unavailable":
                 return result({"status": "unsupported", "reason": error.public_message})
             safe = SafeError.model_validate(
@@ -242,16 +251,28 @@ class AnalysisToolService:
 
     def _work(self, view, tool_id, arguments, context, job_ids):
         """线程内完成查询及精确计算，返回完整结果或明确错误，不在事件循环算大整数。"""
-        source = view.source(
-            job_ids,
-            arguments.chain_id,
-            arguments.token_address,
-            context.data_cutoff_time,
-        )
-        if tool_id.startswith("lookup_"):
-            data, limitations = self._lookup(view, source, arguments, context, tool_id)
+        if isinstance(arguments, RecentTransferEventsInput):
+            source = view.transfer_source(
+                job_ids,
+                arguments.token,
+                arguments.chain_id,
+                context.data_cutoff_time,
+                self.token_aliases,
+            )
+            data, limitations = self._recent_transfers(view, source, arguments), ()
         else:
-            data, limitations = self._activity(view, source, arguments)
+            source = view.source(
+                job_ids,
+                arguments.chain_id,
+                arguments.token_address,
+                context.data_cutoff_time,
+            )
+            if tool_id.startswith("lookup_"):
+                data, limitations = self._lookup(
+                    view, source, arguments, context, tool_id
+                )
+            else:
+                data, limitations = self._activity(view, source, arguments)
         view.check()
         metadata = ResultMetadata(
             result_id=str(uuid4()),
@@ -260,6 +281,53 @@ class AnalysisToolService:
             sources=(source.scope,),
         )
         return data, metadata, limitations
+
+    def _recent_transfers(self, view, source, arguments):
+        """用整数换算金额，用日志身份定位，并保留水位与实查范围供正文引用。"""
+        beijing = timezone(timedelta(hours=8))
+        rows = view.recent_transfers(source, arguments.limit)
+        details = []
+        for row in rows:
+            _, raw = classify_transfer(row, source.job["token_decimals"])
+            decimals = row["token_decimals"]
+            if decimals is None:
+                decimals = source.job["token_decimals"]
+            # 只做十进制字符串移位，缺精度时保留原值与未知状态。
+            amount = None
+            if decimals == 0:
+                amount = str(raw)
+            elif decimals is not None:
+                digits = str(raw).zfill(decimals + 1)
+                amount = f"{digits[:-decimals]}.{digits[-decimals:]}"
+            details.append(
+                RecentTransferDetail(
+                    evidence=event_reference(row, source.scope.chain_id, "transfer"),
+                    time_beijing=row["block_time_utc"]
+                    .replace(tzinfo=UTC)
+                    .astimezone(beijing),
+                    amount_raw=row["amount_raw"],
+                    amount=amount,
+                )
+            )
+        token_label = next(
+            (
+                alias.upper()
+                for alias, chain_id, address in self.token_aliases
+                if (chain_id, address)
+                == (source.scope.chain_id, source.scope.token_address)
+            ),
+            source.scope.dataset_id,
+        )
+        return RecentTransferData(
+            token=token_label,
+            token_address=source.scope.token_address,
+            from_block=str(source.job["start_block"]),
+            verified_through_block=str(source.job["verified_through"]),
+            requested_limit=arguments.limit,
+            event_count=len(details),
+            transaction_count=len({row["tx_hash"] for row in rows}),
+            transfers=tuple(details),
+        )
 
     def _lookup(self, view, source, arguments, context, tool_id):
         """获取一页正式事件及可核对明细；游标绑定用户、修订、筛选和快照。"""

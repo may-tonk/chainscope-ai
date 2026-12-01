@@ -5,7 +5,7 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from chainscope_research.contracts.common import (
     ChainId,
@@ -21,6 +21,7 @@ from chainscope_research.contracts.periods import AnalysisPeriods, TimePeriod
 ToolId = Literal[
     "lookup_transaction_events",
     "lookup_block_events",
+    "list_transfer_events",
     "analyze_address_activity",
     "analyze_token_activity",
 ]
@@ -47,6 +48,14 @@ class LookupBlockEventsInput(EventPageInput):
     chain_id: ChainId
     block_hash: EvmHash
     token_address: EvmAddress | None = None
+
+
+class RecentTransferEventsInput(Contract):
+    """按授权代币查询最近的正式 Transfer；链 ID 可用于消歧。"""
+
+    token: Annotated[str, Field(min_length=1, max_length=80)]
+    chain_id: ChainId | None = None
+    limit: Annotated[int, Field(ge=1, le=50)] = 5
 
 
 class AnalyzeTokenActivityInput(Contract):
@@ -85,6 +94,28 @@ class TransferDetail(Contract):
     to_address: EvmAddress
     amount_raw: UnsignedDecimal
     decimals: Annotated[int, Field(ge=0, le=255)] | None
+
+
+class RecentTransferDetail(Contract):
+    """服务端已换算的事件时间、金额和定位依据，金额保留十进制精度。"""
+
+    evidence: EventReference
+    time_beijing: AwareDatetime
+    amount_raw: UnsignedDecimal
+    amount: NonEmptyText | None
+
+
+class RecentTransferData(Contract):
+    """一页正式 Transfer 与其实际参与查询的覆盖范围。"""
+
+    token: NonEmptyText
+    token_address: EvmAddress
+    from_block: UnsignedDecimal
+    verified_through_block: UnsignedDecimal
+    requested_limit: int
+    event_count: int
+    transaction_count: int
+    transfers: tuple[RecentTransferDetail, ...]
 
 
 class SwapDetail(Contract):

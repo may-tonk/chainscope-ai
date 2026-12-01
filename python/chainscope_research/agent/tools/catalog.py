@@ -15,6 +15,8 @@ from chainscope_research.contracts.tools import (
     EventLookupData,
     LookupBlockEventsInput,
     LookupTransactionEventsInput,
+    RecentTransferData,
+    RecentTransferEventsInput,
     TokenActivityData,
     ToolId,
 )
@@ -90,6 +92,12 @@ TOOL_DEFINITIONS: tuple[ToolDefinition, ...] = (
         input_model=LookupBlockEventsInput,
         output_model=ToolResult[EventLookupData],
         description_prompt_name="tool_lookup_block_events",
+    ),
+    ToolDefinition(
+        tool_id="list_transfer_events",
+        input_model=RecentTransferEventsInput,
+        output_model=ToolResult[RecentTransferData],
+        description_prompt_name="tool_list_transfer_events",
     ),
     ToolDefinition(
         tool_id="analyze_address_activity",

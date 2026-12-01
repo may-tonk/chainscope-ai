@@ -289,6 +289,9 @@ class PersistentChatService:
                 else None
             )
             options = {}
+            # 查询之前和证据交付之前复用同一真实 Cookie 身份复核。
+            if getattr(application, "query_events", None) is not None:
+                options["query_authorize"] = authorize
             if self.turn_memory is not None:
 
                 async def load_memory(remaining):

@@ -348,7 +348,19 @@ def test_activity_output_requires_one_focus_period(roles):
 def test_each_tool_accepts_its_typed_result_and_requires_call_identity(definition):
     """逐个验证四类输出 JSON 可解析，并确保所有返回保留调用关联，不是无归属数据。"""
     data = {"events": []}
-    if definition.tool_id.startswith("analyze_"):
+    if definition.tool_id == "list_transfer_events":
+        # 最近明细的成功空页也有覆盖范围及请求条数。
+        data = {
+            "token": "BEM",
+            "token_address": TOKEN,
+            "from_block": "1",
+            "verified_through_block": "100",
+            "requested_limit": 5,
+            "event_count": 0,
+            "transaction_count": 0,
+            "transfers": [],
+        }
+    elif definition.tool_id.startswith("analyze_"):
         data = {
             "chain_id": 56,
             "token_address": TOKEN,

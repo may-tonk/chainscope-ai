@@ -116,8 +116,9 @@ export type ChatPayload =
   | { type: "turn.started" }
   | {
       type: "decision.ready";
-      decision: { action: { kind: "reply" | "clarify" | "delegate" } };
-      dispatch_status: "not_requested" | "not_connected";
+      decision: { action: { kind: "reply" | "clarify" | "delegate" | "query_events" } };
+      // query_requested 表示业务查询已选中，真实结果随后随正文返回。
+      dispatch_status: "not_requested" | "not_connected" | "query_requested";
     }
   | { type: "message.delta"; text: string }
   | { type: "turn.completed"; text: string }

@@ -26,10 +26,11 @@ log = logging.getLogger("webapp.chat")
 class ChatService:
     """模型资源按应用复用，消息与控制器按请求隔离；不在模块全局保存用户数据。"""
 
-    def __init__(self, settings, application=None):
-        """注入传输设置和可选测试应用；正常运行首次聊天才装配模型。"""
+    def __init__(self, settings, application=None, *, query_events=None):
+        """注入传输设置和网站授权查询入口；正常运行首次聊天才装配模型。"""
         self.settings = settings
         self._application = application
+        self._query_events = query_events
         self._model_lock = asyncio.Lock()
         self._users = Counter()
         self._total = 0
@@ -39,7 +40,7 @@ class ChatService:
         async with self._model_lock:
             if self._application is None:
                 self._application = await asyncio.to_thread(
-                    build_main_application, ROOT
+                    build_main_application, ROOT, query_events=self._query_events
                 )
         return self._application
 
@@ -72,9 +73,15 @@ class ChatService:
         control = TurnControl(context)
         sequence = 0
         checked_at = time.monotonic()
+        # 保留测试替身与普通回复的原入口，真实事件工具则即时复核会话。
+        options = (
+            {"query_authorize": authorize}
+            if getattr(application, "query_events", None) is not None
+            else {}
+        )
         try:
             async with aclosing(
-                application.astream_turn(payload, context, control=control)
+                application.astream_turn(payload, context, control=control, **options)
             ) as stream:
                 async for event in stream:
                     if time.monotonic() - checked_at >= self.settings.reauth_seconds:

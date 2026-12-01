@@ -1,4 +1,4 @@
-# 四个工具的运行设置；只管理运行策略，不授予用户权限。
+# 研究工具的运行设置，只管理运行策略和资源上限。
 # 修改后重新装配生效；工具输入/输出类型仍由 Pydantic 合同定义。
 max_parallel_calls: 2  # 每个运行实例最多同时占用的查询/计算线程，不是全站容量承诺。
 max_analysis_rows: 200000  # 每个时段最多读取的正式 Transfer 数；超过即失败，不冒充全量。
@@ -15,6 +15,9 @@ tools:
   lookup_block_events:
     enabled: true
     timeout_seconds: 20
+  list_transfer_events:
+    enabled: true
+    timeout_seconds: 20  # 同一调用预算包含查库、权限复核和结果构造。
   analyze_address_activity:
     enabled: true
     timeout_seconds: 30

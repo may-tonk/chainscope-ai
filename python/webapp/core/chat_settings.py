@@ -3,7 +3,7 @@
 import yaml
 from pydantic import Field
 
-from chainscope_research.contracts.common import Contract
+from chainscope_research.contracts.common import Contract, NonEmptyText
 from chainscope_research.core.settings import UniqueKeyLoader
 
 from .errors import ConfigError
@@ -19,6 +19,8 @@ class ChatSettings(Contract):
     heartbeat_seconds: int = Field(ge=1)
     send_timeout_seconds: int = Field(ge=1)
     reauth_seconds: int = Field(ge=1)
+    # 只授予明确公布的采集任务；运行时仍要求来自登录会话的身份。
+    shared_event_job_ids: list[NonEmptyText] = Field(default_factory=list)
 
 
 def load_chat_settings() -> ChatSettings:

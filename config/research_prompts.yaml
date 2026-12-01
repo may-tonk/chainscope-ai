@@ -7,7 +7,7 @@ prompts:
     # 相对项目根目录；仅允许解析后仍位于项目 prompts/ 内的 .txt 文件。
     file: prompts/agents/main/decision.txt
     # 人工维护的提示词版本；修改正文时同步更新。程序另算内容 SHA-256 便于核对。
-    version: "4"
+    version: "5"
     # 必需变量名称，需与正文 {{变量名}} 一致；不是本轮实际参数值。
     required_variables:
       # 由 MainDecision.model_json_schema() 生成并序列化，不能手写第二份 Schema。
@@ -16,13 +16,13 @@ prompts:
     # 主 Agent 面向用户的流式正文提示词，实际流式行为由程序负责。
     file: prompts/agents/main/response.txt
     # 版本不代表软件发布阶段，仅标识这份提示词。
-    version: "3"
+    version: "4"
     required_variables:
       # 来自已通过 Pydantic 校验的 MainDecision，本轮序列化后填入，不写回 YAML。
       - decision
 
   # 工具描述同样按名称登记。这里只管理说明文件，不代表工具已经实现或启用。
-  # 当前四份描述都是静态文本；执行参数仍由对应 Pydantic Schema 管理。
+  # 各描述都是静态文本，执行参数由对应 Pydantic Schema 管理。
   tool_lookup_transaction_events:
     # 交易事件查询说明；正文保留在该工具的独立文件夹中。
     file: prompts/tools/lookup_transaction_events/description.txt
@@ -32,6 +32,11 @@ prompts:
     # 区块事件查询说明，不能用交易哈希代替区块哈希。
     file: prompts/tools/lookup_block_events/description.txt
     version: "2"
+    required_variables: []
+  tool_list_transfer_events:
+    # 按授权代币列出最新正式 Transfer 明细。
+    file: prompts/tools/list_transfer_events/description.txt
+    version: "1"
     required_variables: []
   tool_analyze_address_activity:
     # 指定代币范围内的地址活动分析说明。

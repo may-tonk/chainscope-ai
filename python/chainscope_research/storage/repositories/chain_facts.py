@@ -63,13 +63,26 @@ class LookupPage:
     target_last_block: int | None
 
 
-def create_read_engine(root: Path, settings: AnalysisSettings) -> Engine:
-    """按明确根目录读取已有 MySQL 凭证，创建连接池；不创建表或输出连接字符串。"""
+def create_read_engine(
+    root: Path, settings: AnalysisSettings, *, web_reader: bool = False
+) -> Engine:
+    """建立事实查询连接池，网站从独立只读账号配置读取凭证。"""
     values = {**dotenv_values(root / ".env", interpolate=False), **os.environ}
+    user_key = "CHAINSCOPE_RESEARCH_MYSQL_USER" if web_reader else "MYSQL_USER"
+    password_key = (
+        "CHAINSCOPE_RESEARCH_MYSQL_PASSWORD" if web_reader else "MYSQL_PASSWORD"
+    )
+    username, password = values.get(user_key), values.get(password_key)
+    if web_reader and (
+        not username or not password or username == values.get("MYSQL_USER")
+    ):
+        raise ResearchRuntimeError(
+            "RESEARCH_DB_NOT_CONFIGURED", "网站研究查询的只读数据库账号尚未配置。"
+        )
     url = URL.create(
         "mysql+pymysql",
-        username=values.get("MYSQL_USER"),
-        password=values.get("MYSQL_PASSWORD"),
+        username=username,
+        password=password,
         host=values.get("MYSQL_HOST") or "127.0.0.1",
         port=int(values.get("MYSQL_PORT") or "3306"),
         database=values.get("MYSQL_DATABASE") or "chainscope",
@@ -146,6 +159,47 @@ class FactsView:
             f"/*+ MAX_EXECUTION_TIME({remaining_ms}) */", dialect="mysql"
         )
         return self.connection.execute(statement).mappings()
+
+    def transfer_source(
+        self,
+        job_ids: tuple[str, ...],
+        token: str,
+        chain_id: int | None,
+        cutoff: datetime,
+        aliases: tuple[tuple[str, int, str], ...],
+    ) -> SourceSnapshot:
+        """在同一只读快照中仅匹配授权任务，按任务名、合约或登记的代币别名定位。"""
+        label = token.strip().casefold()
+        names = [
+            sa.func.lower(jobs.c.job_id) == label,
+            jobs.c.token_address == label,
+        ]
+        for alias, alias_chain, address in aliases:
+            if alias == label:
+                names.append(
+                    sa.and_(
+                        jobs.c.chain_id == alias_chain, jobs.c.token_address == address
+                    )
+                )
+        statement = sa.select(
+            jobs.c.job_id, jobs.c.chain_id, jobs.c.token_address
+        ).where(jobs.c.job_id.in_(job_ids), sa.or_(*names))
+        if chain_id is not None:
+            statement = statement.where(jobs.c.chain_id == chain_id)
+        candidates = list(self.rows(statement.limit(2)))
+        if not candidates:
+            raise ResearchRuntimeError(
+                "resource_unavailable", "你有权访问的采集任务中未找到这个代币。"
+            )
+        if len(candidates) > 1:
+            raise ResearchRuntimeError(
+                "needs_input",
+                "匹配到多个有权访问的采集任务，请补充链、合约地址或任务名。",
+            )
+        job = candidates[0]
+        return self.source(
+            (job["job_id"],), job["chain_id"], job["token_address"], cutoff
+        )
 
     def source(
         self,
@@ -286,6 +340,37 @@ class FactsView:
             transfers.c.block_number.between(first, last),
             admitted,
         )
+
+    def recent_transfers(self, source: SourceSnapshot, limit: int) -> list[dict]:
+        """从水位向前按正式窗口查找，结果以区块号和日志序号倒序排列。"""
+        bounds = self.rows(
+            sa.select(windows.c.start_block, windows.c.end_block)
+            .where(
+                windows.c.job_id == source.job["job_id"],
+                windows.c.status == "done",
+                windows.c.start_block <= source.through,
+                windows.c.end_block >= source.job["start_block"],
+            )
+            .order_by(windows.c.start_block.desc())
+        )
+        rows: list[dict] = []
+        for window in bounds:
+            # 范围限定在单个窗口，避免对该代币的完整历史做倒序排序。
+            selected = (
+                self.linked_transfers(
+                    source, window["start_block"], window["end_block"]
+                )
+                .order_by(
+                    transfers.c.block_number.desc(),
+                    transfers.c.log_index.desc(),
+                    transfers.c.tx_hash.desc(),
+                )
+                .limit(limit - len(rows))
+            )
+            rows.extend(dict(row) for row in self.rows(selected))
+            if len(rows) == limit:
+                break
+        return rows
 
     def activity(
         self,

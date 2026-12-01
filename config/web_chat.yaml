@@ -7,3 +7,6 @@ max_messages: 100  # 单次请求携带的当前页面历史条数上限，超�
 heartbeat_seconds: 10  # SSE 心跳周期，避免等待决策时连接长期无输出。
 send_timeout_seconds: 10  # 浏览器持续不读取响应时结束连接并回收上游等待。
 reauth_seconds: 15  # 发布新内容前重新校验登录会话的最大间隔。
+# 普通登录账号只读共享的事件数据集。添加任务前由网站维护者确认其公开范围。
+shared_event_job_ids:
+  - bem
