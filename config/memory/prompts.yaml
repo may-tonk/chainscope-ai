@@ -4,3 +4,11 @@ prompts:
     file: prompts/memory/session_summary.txt
     version: "1"
     required_variables: [summary_schema]
+  extract_candidates:
+    file: prompts/memory/extract_candidates.txt
+    version: "1"
+    required_variables: [candidate_schema]
+  decide_memory:
+    file: prompts/memory/decide_memory.txt
+    version: "1"
+    required_variables: [decision_schema]

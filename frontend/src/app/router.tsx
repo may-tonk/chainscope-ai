@@ -22,6 +22,7 @@ import { RegisterPage } from "../features/auth/pages/RegisterPage";
 import { ResetPasswordPage } from "../features/auth/pages/ResetPasswordPage";
 import { GuestOnly, RequireAuth } from "../features/auth/session/guards";
 import { ResearchSessionRoute } from "../features/research/pages/ResearchSessionRoute";
+import { LongTermMemoryPage } from "../features/memory/LongTermMemoryPage";
 import { ChatRoute } from "../features/memory/PersistentChatRoute";
 import { ResearchHomeRoute } from "./ResearchHomeRoute";
 import { AppLayout } from "./layouts/AppLayout";
@@ -82,6 +83,11 @@ export const routes: RouteObject[] = [
             path: "/research/:sessionId",
             element: <ResearchSessionRoute />,
             handle: { title: "AI 研究" } satisfies RouteHandle,
+          },
+          {
+            path: "/settings/memory",
+            element: <LongTermMemoryPage />,
+            handle: { title: "长期记忆" } satisfies RouteHandle,
           },
           {
             path: "/settings",

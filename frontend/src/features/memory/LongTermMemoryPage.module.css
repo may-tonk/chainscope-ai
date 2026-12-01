@@ -1,0 +1,45 @@
+/* 记忆详情和编辑控件沿用设置页间距与主题色，地址可在窄屏换行。 */
+.page,
+.card,
+.card fieldset {
+  display: grid;
+  gap: var(--cs-space-4);
+  min-width: 0;
+}
+.page {
+  max-width: 52rem;
+  margin-inline: auto;
+  width: 100%;
+}
+.card {
+  border: 1px solid var(--cs-border, #adb9b5);
+  padding: var(--cs-space-4);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.card fieldset {
+  border: 0;
+  padding: 0;
+}
+.page label {
+  display: grid;
+  gap: 0.35rem;
+  margin-block: 0.5rem;
+}
+.page input,
+.page textarea,
+.page select {
+  font: inherit;
+  color: inherit;
+  padding: 0.5rem;
+  max-width: 100%;
+}
+.page textarea {
+  min-height: 4rem;
+  resize: vertical;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

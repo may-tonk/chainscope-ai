@@ -11,3 +11,17 @@ summary:
     top_p: null
     max_tokens: 1200
     thinking: disabled
+
+# 两次提取图调用共用该模型，向量化仍使用 services.yaml 中的 Embedding。
+extraction:
+  provider: deepseek
+  model: deepseek-flash
+  base_url: https://api.deepseek.com
+  api_key_env: DEEPSEEK_API_KEY
+  request_timeout_seconds: 45
+  sdk_max_retries: 0
+  generation:
+    temperature: 0.0
+    top_p: null
+    max_tokens: 4000   # 最多四条候选的结构化输出，超长视作不完整。
+    thinking: disabled

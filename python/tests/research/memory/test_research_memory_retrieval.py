@@ -46,12 +46,9 @@ def pg_memory(memory_store):
     """装配专用测试库中使用随机账户的长记忆服务和 Outbox。"""
     conversations, user, other, _ = memory_store
     with conversations.engine.connect() as c:
-        if (
-            c.exec_driver_sql(
-                "SELECT version_num FROM research.memory_alembic_version"
-            ).scalar_one()
-            != "mem0003"
-        ):
+        if c.exec_driver_sql(
+            "SELECT version_num FROM research.memory_alembic_version"
+        ).scalar_one() not in {"mem0003", "mem0004"}:
             pytest.skip("requires the mem0003 test schema")
     store = LongTermMemoryStore(conversations.engine, settings=conversations.settings)
     return LongTermMemoryService(store), OutboxStore(store), user, other

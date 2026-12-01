@@ -29,7 +29,7 @@ def index_jobs(memory_store):
         revision = connection.exec_driver_sql(
             "SELECT version_num FROM research.memory_alembic_version"
         ).scalar_one()
-        if revision != "mem0003":
+        if revision not in {"mem0003", "mem0004"}:
             pytest.skip("requires the mem0003 test schema")
     memories = LongTermMemoryStore(
         conversations.engine, settings=conversations.settings

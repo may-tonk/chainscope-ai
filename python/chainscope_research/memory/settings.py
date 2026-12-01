@@ -74,6 +74,17 @@ class RecoverySettings(Contract):
         return self
 
 
+class TurnMemorySettings(Contract):
+    """网页长期记忆的独立开关和前台检索预算。"""
+
+    enabled: bool
+    max_entries: int = Field(ge=1, le=8)
+    max_characters: int = Field(ge=128, le=8000)
+    timeout_seconds: float = Field(gt=0, le=15)
+    parallelism: int = Field(ge=1, le=16)
+    min_semantic_score: float = Field(ge=0, le=1)
+
+
 class MemorySettings(Contract):
     """按进程装配并注入的完整 Memory 设置，不在模块全局保存可变用户状态。"""
 
@@ -85,6 +96,13 @@ class MemorySettings(Contract):
     checkpoint: "CheckpointSettings"
     jobs: "JobSettings"
     outbox: "OutboxSettings"
+    extraction: "ExtractionSettings"
+    turn_memory: TurnMemorySettings
+
+    @property
+    def index_enabled(self) -> bool:
+        """自动写入和网页人工更正都需要消费 Outbox。"""
+        return self.extraction.enabled or self.turn_memory.enabled
 
     @model_validator(mode="after")
     def check_durable_summary(self) -> Self:
@@ -116,6 +134,15 @@ class SummarySettings(Contract):
         if self.chunk_characters > self.source_characters:
             raise ValueError("摘要分块不能超过来源批次")
         return self
+
+
+class ExtractionSettings(Contract):
+    """提取开关和独立上限，外部调用与摘要预算分别记账。"""
+
+    enabled: bool
+    max_source_characters: int = Field(ge=1, le=100000)
+    max_candidates: int = Field(ge=1, le=12)
+    max_provider_calls: int = Field(ge=1, le=100)
 
 
 class CheckpointSettings(Contract):

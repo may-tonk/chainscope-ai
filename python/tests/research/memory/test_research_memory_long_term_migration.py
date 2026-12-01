@@ -19,12 +19,9 @@ def migration_rows(memory_engines):
     """在 mem0003 中构造一条来源完整的记忆和另一账号的消息，返回连接及随机编号。"""
     _, runtime = memory_engines
     with runtime.connect() as connection, connection.begin() as transaction:
-        if (
-            connection.exec_driver_sql(
-                "SELECT version_num FROM research.memory_alembic_version"
-            ).scalar_one()
-            != "mem0003"
-        ):
+        if connection.exec_driver_sql(
+            "SELECT version_num FROM research.memory_alembic_version"
+        ).scalar_one() not in {"mem0003", "mem0004"}:
             pytest.skip("requires the mem0003 test schema")
         try:
             ids = {

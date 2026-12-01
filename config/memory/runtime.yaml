@@ -39,6 +39,20 @@ summary:
   poll_seconds: 0.25            # 有界等待时读取摘要版本的间隔。
 
 
+extraction:
+  enabled: false                # 迁移后显式启用；测试可注入独立开关，默认不扫描旧对话。
+  max_source_characters: 8000   # 仅处理完整的当前用户消息，超限记录结果并跳过模型。
+  max_candidates: 4             # 单轮候选上限，同时约束向量检索次数。
+  max_provider_calls: 18        # 3 次领取，每次最多 1 次提取、4 次向量化、1 次裁决。
+
+turn_memory:
+  enabled: false                # 测试或已迁移的环境显式启用回答前检索与网页管理。
+  max_entries: 4                # 每轮允许注入的有效记忆条数。
+  max_characters: 2000          # 序列化后的上下文上限，还受本轮剩余预算约束。
+  timeout_seconds: 4.0          # 单轮前台最多等待检索的秒数。
+  parallelism: 2                # 实例内同时进行的前台检索数，满载时直接降级。
+  min_semantic_score: 0.55      # Cosine 最低相似度，作为可用样例校准的起点。
+
 checkpoint:
   enabled: true                # 主决策图和摘要图使用官方异步 PostgreSQL saver。
   pool_size: 5                 # 每个进程/事件循环的独立异步池上限。

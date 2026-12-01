@@ -27,7 +27,9 @@ class MainState(TypedDict, total=False):
     state_version: int
 
 
-def model_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
+def model_messages(
+    system: str, request: MainTurnRequest, memory: str = ""
+) -> list[BaseMessage]:
     """输入服务端系统提示与已校验历史，返回明确分角色消息；不上传可信身份。"""
     # 摘要作为明确标注的背景数据独立传入，正文不拼进系统规则区。
     background = (
@@ -47,6 +49,7 @@ def model_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
     )
     return (
         [SystemMessage(content=system)]
+        + ([HumanMessage(content=memory)] if memory else [])
         + background
         + [
             HumanMessage(content=message.content)
@@ -57,7 +60,9 @@ def model_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
     )
 
 
-def decision_messages(system: str, request: MainTurnRequest) -> list[BaseMessage]:
+def decision_messages(
+    system: str, request: MainTurnRequest, memory: str = ""
+) -> list[BaseMessage]:
     """把带角色的对话序列化为决策输入数据，避免模型模仿历史助手的正文格式。
 
     决策阶段只分类本轮需求；正文阶段仍使用 model_messages 保留原始对话角色。
@@ -65,12 +70,18 @@ def decision_messages(system: str, request: MainTurnRequest) -> list[BaseMessage
     """
     return [
         SystemMessage(content=system),
+        *([HumanMessage(content=memory)] if memory else []),
         HumanMessage(content=request.model_dump_json(exclude_none=True)),
     ]
 
 
 def build_main_graph(
-    model: MainModel, decision_prompt: LoadedPrompt, *, control=None, checkpointer=None
+    model: MainModel,
+    decision_prompt: LoadedPrompt,
+    *,
+    control=None,
+    checkpointer=None,
+    background="",
 ):
     """绑定实际模型与提示词，返回可异步调用的图；不在构造时请求供应商。"""
     system = decision_prompt.render(
@@ -83,7 +94,7 @@ def build_main_graph(
         if isinstance(request, dict):
             request = MainTurnRequest.model_validate_json(json.dumps(request))
         raw = await (control or state["control"]).run(
-            model.decide(decision_messages(system, request))
+            model.decide(decision_messages(system, request, background))
         )
         return {"raw_decision": raw}
 

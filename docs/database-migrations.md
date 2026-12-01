@@ -1,6 +1,6 @@
 # 数据库迁移
 
-更新日期：2026-11-20（Memory 摘要运行迁移 mem0002）。采集 MySQL 最新为 `0009`，网站 PostgreSQL 账户最新为 `0002`；Memory 独立使用 `research.memory_alembic_version`，官方 checkpoint 表单独维护。Navicat 继续用于查看和核对。
+2026-11-30 核对，Memory 测试库为 `mem0004`，开发库为 `mem0002`，均运行 PostgreSQL 18.6。采集 MySQL 为 `0009`，网站 PostgreSQL 账户迁移链为 `0002`。Memory 独立使用 `research.memory_alembic_version`，官方 checkpoint 表单独维护。
 
 ## 执行入口
 
@@ -80,6 +80,10 @@
 会话 BEFORE DELETE 触发器在会话栅栏下收集关联主图/摘要图 thread_id，并写入没有父外键的清理表。会话及账户删除不会提前丢掉清理依据，后台使用官方 saver 删除快照；旧执行写回会被归属/修订/租约拒绝。运行账号继续无 schema CREATE 权限，网站启动只检查 `mem0002`，不迁移。
 
 此前 `mem0001` 段落描述的是当时的初始化状态；当前开发库已有明确标注的验收会话，不能再把业务表当作空表清理。测试夹具只按随机用户 UUID 清理自有数据，并通过官方 saver 消费其删除清理记录；账户重建夹具只接受已知版本且全部相关业务表为空。
+
+## 长期记忆版本与自动提取
+
+`mem0003` 创建跨会话记忆、版本、来源、实体、删除抑制和索引 Outbox。`mem0004` 扩展 `research.memory_jobs` 以登记 `extract_memory`，用用户、代次、会话和轮次唯一约束防止重复登记，并在 `research.memory_user_state` 增加并发复核使用的 `memory_revision`。提取成功的作业保存裁决结果，原文定位保存在来源记录中。开启自动提取时网站与 Worker 都要求 `mem0004`。服务启动只检查版本，迁移仍需显式执行。
 
 ## 保留与兼容
 

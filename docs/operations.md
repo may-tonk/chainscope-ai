@@ -1,6 +1,6 @@
 # 运行与验收手册（本地采集与网站聊天）
 
-更新日期：2026-11-17（同步 Memory 目录与命令；环境部署记录为 2026-11-16）。Memory 小节记录实际部署和环境验证；聊天持久化、自动提取与主 Agent 注入仍待实现。采集操作与验收记录沿用原范围。命令在项目根目录的 PowerShell 执行。下文 `cs` 是 CLI 简写，可在当前终端定义：
+Memory 运行记录更新至 2026-12-01。开发环境运行持久聊天与会话摘要，专用测试环境已验证跨会话自动写入。采集操作与验收记录沿用原范围。命令在项目根目录的 PowerShell 执行。下文 `cs` 是 CLI 简写，可在当前终端定义：
 
 ```powershell
 function cs { & .\.venv\Scripts\python.exe -B -m chainscope @args }
@@ -91,7 +91,7 @@ Qdrant SDK 1.20 的自动版本探测没有继承自定义 CA，曾产生探测�
 
 持久化参数维护在 `config/memory/runtime.yaml`，每项附中文单位与用途。修改后重启后端，正在运行的配置快照不会热更新；凭证仍只在 `.env`。共享 SSE/实例限流继续维护在 `config/web_chat.yaml`，模型参数维护在研究配置，三处不重复定义同一个参数。
 
-浏览器通过新 Memory API 读取历史；旧 `/api/chat/turn` 保留兼容协议。第五步已有会话摘要，长期记忆提取尚未实现。预算不足时有界等待摘要，未就绪则保留问题供重试；单条问题超限时提示拆分。关闭页面停止生成，已提交正文可恢复；无心跳轮次按 YAML 水位在下一次访问时收尾。
+浏览器通过 Memory API 读取历史，旧 `/api/chat/turn` 保留兼容协议。第五步引入了会话摘要。预算不足时有界等待摘要，未就绪则保留问题供重试。单条问题超限时提示拆分。关闭页面停止生成，已提交正文可恢复，无心跳轮次按 YAML 水位在下一次访问时收尾。
 
 2026-11-20 Memory 使用 `mem0002`。摘要参数、租约、重试、连接池在 `config/memory/runtime.yaml`，摘要模型及提示词登记分别在 `models.yaml`、`prompts.yaml`；修改后重启后端和 Worker。Windows 后端须用 `python/tools/run_webapp.py` 的兼容事件循环启动。
 
@@ -117,6 +117,22 @@ failed 作业排查原因后，可显式执行 `run_memory_worker.py retry --id 
 $env:CHAINSCOPE_TEST_POSTGRES = '1'
 .\.venv\Scripts\python.exe -m pytest -q python/tests/research/memory
 ```
+
+### 长期记忆自动写入的测试验收（2026-11-30）
+
+测试 PostgreSQL 为 `chainscope_app_test`，Memory 版本为 `mem0004`。开发库 `chainscope_app` 仍为 `mem0002`，开发 Worker 和 Beat 继续运行原版本。网站和 Worker 各自加载 `config/memory/runtime.yaml` 的 `extraction.enabled`，默认值为 `false`。开关启用后只处理新完成轮次。Linux 提取 Worker 需要锁定版本的 Qdrant 客户端、有效的 `services.yaml` 私有连接文件路径、DashScope 配置和模型网络。第五步的最小部署包仅带摘要运行材料。
+
+真实模型实验用三个独立合成会话验证了新增 7 天偏好、同义复述跳过、明确更正为 30 天。真实检索回读同一记忆的第二版。另一次实验通过测试网站 HTTPS 接口提交 21 天偏好，观察到 SSE 完成、隔离的 Linux Beat 自动扫描、Worker 领取、Outbox 同步及来源引文回查。测试结束后已移除实验集合、队列及账号。日常集合不会留下这些样例。
+
+诊断时按同一用户和轮次查询 `research.memory_jobs`，再按记忆 ID 和版本查看 `research.memory_versions`、`research.memory_sources` 和 `research.memory_index_outbox`。作业成功并返回 NOOP 时无需新增索引事件。Beat 的测试 profile 默认使用独立的 `celerybeat-schedule-test`，临时实例可通过 `--schedule` 显式指定自己的状态文件。
+
+### 第九步的网页长期记忆验收（2026-12-01）
+
+`config/memory/runtime.yaml` 的 `turn_memory.enabled` 控制回答前检索及设置页管理，可与 `extraction.enabled` 分别启用。网页管理和索引需要 mem0003 或 mem0004，自动提取需要 mem0004。更正或删除需要对应环境的 Worker 消费索引事件。开发库仍是 mem0002；日常配置的两个开关均关闭。
+
+在专用测试库使用随机账号、回环 HTTPS、独立 Chromium、真实模型和隔离 Qdrant 集合完成四次新会话。保存 7 天偏好，跨会话读回，网页更正到 14 天，再次跨会话读回，随后删除。更正后索引同步前旧版被 PG 拦截；删除后在索引同步前重新提问，决策与正文均未收到旧偏好。索引最终保留 deleted_by_user 墓碑。测试调用真实 Worker 执行入口，仅处理本例编号；不消费常驻队列。账号和集合由测试夹具清理。
+
+如需复验，先在 frontend 运行 `npm run build`。在有可用 Chromium、Playwright、测试 PG、Qdrant 和模型连接的环境中，显式设置 `CHAINSCOPE_TEST_POSTGRES=1` 和 `CHAINSCOPE_TEST_MEMORY_BROWSER=1`，从项目根目录执行 `python -m pytest -q python/tests/research/memory/test_research_memory_browser.py`。可用 `CHAINSCOPE_PLAYWRIGHT` 指向已安装模块、`CHAINSCOPE_CHROMIUM` 指向浏览器可执行文件；该实验会消耗实际模型请求。
 
 ## 本地采集 Agent
 

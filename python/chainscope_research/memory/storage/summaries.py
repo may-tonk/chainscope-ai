@@ -102,7 +102,7 @@ class SummaryStore(JobStore):
             self._conversation(conn, context, conversation_id, lock=True)
             existing = conn.execute(
                 sa.text("""SELECT job_id FROM research.memory_jobs WHERE conversation_id=:cid
-                AND status IN ('pending','running','retry_wait') LIMIT 1"""),
+                AND kind='summarize_session' AND status IN ('pending','running','retry_wait') LIMIT 1"""),
                 {"cid": conversation_id},
             ).scalar_one_or_none()
             if existing:
@@ -291,9 +291,9 @@ class SummaryStore(JobStore):
                     sa.text("""SELECT c.user_id,c.conversation_id
                 FROM research.conversations c WHERE c.status='active'
                 AND NOT EXISTS(SELECT 1 FROM research.memory_jobs j WHERE j.conversation_id=c.conversation_id
-                    AND j.status IN ('pending','running','retry_wait'))
+                    AND j.kind='summarize_session' AND j.status IN ('pending','running','retry_wait'))
                 AND NOT EXISTS(SELECT 1 FROM research.memory_jobs j WHERE j.conversation_id=c.conversation_id
-                    AND j.status='failed' AND j.updated_at>=c.updated_at)
+                    AND j.kind='summarize_session' AND j.status='failed' AND j.updated_at>=c.updated_at)
                 AND EXISTS(SELECT 1 FROM research.conversation_messages m JOIN research.conversation_turns t ON t.turn_id=m.turn_id
                     WHERE m.conversation_id=c.conversation_id AND t.status IN ('completed','stopped','failed')
                     AND m.sequence>COALESCE((SELECT max(s.covered_until_sequence) FROM research.conversation_summaries s

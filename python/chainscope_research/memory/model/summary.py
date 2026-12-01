@@ -1,4 +1,4 @@
-"""摘要模型装配：复用供应商连接与错误分类，JSON 合同和预算归摘要任务所有。"""
+"""Memory 单次 JSON 模型装配；摘要和提取各自选择配置并独立累计调用预算。"""
 
 import json
 import os
@@ -21,9 +21,10 @@ from chainscope_research.model.factory import (
 class SummaryModel:
     """一个异步 JSON 调用；无 SDK 重试、主决策校验或隐式备用调用。"""
 
-    def __init__(self, profile, key):
+    def __init__(self, profile, key, *, kind="summary"):
         """保存模型标识并创建客户端；构造不请求供应商。"""
         self.name = profile.model
+        self.kind = kind
         self.client = build_client(profile, profile.decision, key)
 
     async def generate(self, messages):
@@ -40,7 +41,9 @@ class SummaryModel:
             or result.response_metadata.get("finish_reason") == "length"
         ):
             raise ModelCallError(
-                "SUMMARY_MODEL_INVALID", "摘要模型未返回完整有效内容。", True
+                f"{self.kind.upper()}_MODEL_INVALID",
+                "Memory 模型未返回完整有效内容。",
+                True,
             )
         return result.content
 
@@ -55,15 +58,24 @@ class SummaryModel:
 
 
 def load_summary_model(root: Path):
-    """严格读取 Memory 模型 YAML，Key 仅从环境/.env 取，不进入可打印配置。"""
+    """按既有入口装配独立摘要模型。"""
+    return load_memory_json_model(root, "summary")
+
+
+def load_memory_json_model(root: Path, kind: str):
+    """按任务装配模型，来源为已校验的模型配置和本地凭证。"""
+    if kind not in {"summary", "extraction"}:
+        raise ValueError("未知 Memory 模型类型")
     try:
         raw = yaml.load(
             (root / "config/memory/models.yaml").read_text(encoding="utf-8"),
             Loader=UniqueKeyLoader,
         )
-        if not isinstance(raw, dict) or set(raw) != {"summary"}:
+        if not isinstance(raw, dict) or set(raw) != {"summary", "extraction"}:
             raise ValueError("无效模型登记")
-        values = dict(raw["summary"])
+        values = dict(raw[kind])
+        if values.get("sdk_max_retries") != 0:
+            raise ValueError("持久作业已负责重试")
         generation = values.pop("generation")
         profile = ModelProfile.model_validate_json(
             json.dumps({**values, "decision": generation, "response": generation})
@@ -71,8 +83,8 @@ def load_summary_model(root: Path):
         environment = {**dotenv_values(root / ".env", interpolate=False), **os.environ}
         key = (environment.get(profile.api_key_env) or "").strip()
         if not key:
-            raise ValueError("缺少摘要模型 Key")
-        return SummaryModel(profile, SecretStr(key))
+            raise ValueError("缺少 Memory 模型 Key")
+        return SummaryModel(profile, SecretStr(key), kind=kind)
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
         raise ValueError(
             "请检查 config/memory/models.yaml 及其引用的模型凭证"

@@ -20,6 +20,8 @@ from chainscope_research.memory.storage.checkpoints import CheckpointManager
 from chainscope_research.memory.storage.conversations import MemoryStoreError
 from chainscope_research.memory.storage.database import engine_for, require_identity
 from chainscope_research.memory.storage.jobs import JobStore
+from chainscope_research.memory.storage.memories import LongTermMemoryStore
+from chainscope_research.memory.storage.outbox import OutboxStore
 from chainscope_research.memory.tasks.summary import build_worker, execute_job
 from webapp.core.settings import load_profile
 
@@ -28,19 +30,28 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def main():
     """按显式动作装配依赖；status 只返回聚合状态，不打印凭证或原始消息。"""
-    parser = argparse.ArgumentParser(description="Memory 摘要与 checkpoint 清理 Worker")
+    parser = argparse.ArgumentParser(
+        description="Memory 摘要、提取与 checkpoint 清理 Worker"
+    )
     parser.add_argument("action", choices=("worker", "beat", "status", "once", "retry"))
     parser.add_argument(
         "--profile", choices=("development", "test"), default="development"
     )
-    parser.add_argument("--kind", choices=("summary", "cleanup"), default="summary")
+    parser.add_argument(
+        "--kind", choices=("summary", "extract", "cleanup", "index"), default="summary"
+    )
     parser.add_argument("--id", type=UUID)
+    parser.add_argument(
+        "--schedule", type=Path, help="仅 beat：本实例专用的调度状态文件路径"
+    )
     parser.add_argument(
         "--restart-checkpoint",
         action="store_true",
         help="仅 retry：明确丢弃失败摘要的执行快照，原始消息和有效摘要保留",
     )
     args = parser.parse_args()
+    if args.schedule is not None and args.action != "beat":
+        parser.error("--schedule 只用于 beat")
     # 开发代理只在入口显式导入环境；不把 .env 当 shell 执行，密码中的特殊字符保持原样。
     environment = dotenv_values(ROOT / ".env", interpolate=False)
     for name in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"):
@@ -71,15 +82,27 @@ def main():
     elif args.action == "retry":
         if args.id is None:
             parser.error("retry 需要显式 --id")
+        if args.kind != "summary" and args.restart_checkpoint:
+            parser.error("只有摘要作业可以重建执行快照")
         engine = engine_for(profile, settings=settings)
         try:
+            with engine.connect() as connection:
+                require_identity(connection, profile)
+            if args.kind == "index":
+                # 索引修复保留累计计数，由独立 Outbox 状态机确认事件仍适用。
+                outbox = OutboxStore(LongTermMemoryStore(engine, settings=settings))
+                result = outbox.repair_failed(args.id)
+                print(
+                    json.dumps(
+                        {"status": result.status, "attempts": result.attempt_count}
+                    )
+                )
+                return
             store = JobStore(engine, settings=settings)
             work = store.inspect_job(args.kind, args.id)
             if work["status"] != "failed":
                 parser.error("仅允许修复 failed 作业")
             if args.restart_checkpoint:
-                if args.kind != "summary":
-                    parser.error("清理作业没有可重建的摘要执行快照")
 
                 async def restart():
                     """明确运维动作只删除该失败作业的图快照，后续从冻结来源重新生成。"""
@@ -119,11 +142,20 @@ def main():
                 ]
             )
         else:
+            # 保留开发服务已有调度状态；测试 Beat 用独立文件，避免争用同一把文件锁。
+            name = (
+                "celerybeat-schedule"
+                if args.profile == "development"
+                else "celerybeat-schedule-test"
+            )
+            schedule = (
+                args.schedule or Path("/home/hadoop/chainscope-services/worker") / name
+            )
             app.start(
                 [
                     "beat",
                     "--loglevel=WARNING",
-                    "--schedule=/home/hadoop/chainscope-services/worker/celerybeat-schedule",
+                    f"--schedule={schedule}",
                 ]
             )
 

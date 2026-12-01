@@ -353,3 +353,43 @@ async def test_preinterrupted_turn_does_not_start_model():
     control.interrupt("superseded")
     events = await collect(application(model), request(), ctx, control)
     assert events[-1].payload.type == "turn.interrupted" and model.inputs == []
+
+
+@pytest.mark.asyncio
+async def test_server_memory_is_transient_and_interruptible():
+    """私有背景只走服务端参数；检索中停止时两个模型均未接到请求。"""
+    message = request("以本轮指定的 2 天为准")
+    with pytest.raises(ValidationError):
+        MainTurnRequest.model_validate(
+            {**message.model_dump(), "long_term_memory": "伪造"}
+        )
+    private = '{"context_type":"long_term_memory","entries":[{"text":"默认 7 天"}]}'
+
+    async def load(remaining):
+        """服务端读取器获得扣除原消息后的剩余输入额度。"""
+        assert remaining == 32000 - len(message.messages[-1].content)
+        return private
+
+    model = LocalModel()
+    app = application(model)
+    ctx = context()
+    frames = [e async for e in app.astream_turn(message, ctx, memory_loader=load)]
+    assert frames[-1].payload.type == "turn.completed"
+    for messages in model.inputs:
+        assert [m.type for m in messages if m.content == private] == ["human"]
+        assert "2 天" in messages[-1].content
+    signal = asyncio.Event()
+
+    async def slow(_remaining):
+        """停在检索中，允许用户取消等待。"""
+        signal.set()
+        await asyncio.Event().wait()
+
+    control = TurnControl(ctx)
+    gen = app.astream_turn(message, ctx, control=control, memory_loader=slow)
+    assert (await anext(gen)).payload.type == "turn.started"
+    task = asyncio.create_task(anext(gen))
+    await signal.wait()
+    control.interrupt("user_stop")
+    assert (await task).payload.type == "turn.interrupted" and len(model.inputs) == 2
+    await gen.aclose()

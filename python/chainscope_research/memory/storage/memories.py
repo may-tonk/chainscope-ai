@@ -94,7 +94,7 @@ class LongTermMemoryStore(ConversationStore):
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM research.memory_alembic_version"
             ).scalar_one_or_none()
-            if revision != "mem0003":
+            if revision not in {"mem0003", "mem0004"}:
                 raise MemoryStoreError("MEMORY_SCHEMA_UNAVAILABLE")
             yield connection
 
@@ -124,6 +124,56 @@ class LongTermMemoryStore(ConversationStore):
         value = connection.execute(sa.text(query), values).scalar_one_or_none()
         return 0 if value is None else value
 
+    def memory_revision(self, connection, context: MemoryUserContext) -> int:
+        """返回内容集的变更序号；尚无记忆的用户以零为基准。"""
+        return (
+            connection.scalar(
+                sa.text("""
+            SELECT memory_revision FROM research.memory_user_state
+            WHERE user_id=:uid AND memory_generation=:generation
+        """),
+                _scope(context),
+            )
+            or 0
+        )
+
+    def require_current_index(self, connection, context: MemoryUserContext) -> None:
+        """判定当前有效版本是否已索引，避免把 Outbox 积压误解成没有旧记忆。"""
+        blocked = connection.execute(
+            sa.text("""
+            SELECT o.status FROM research.memories m
+            JOIN research.memory_versions v ON v.memory_id=m.memory_id AND v.version=m.current_version
+            LEFT JOIN research.memory_index_outbox o ON o.user_id=v.user_id
+                AND o.memory_generation=v.memory_generation AND o.memory_id=v.memory_id
+                AND o.version=v.version AND o.operation='upsert'
+            WHERE m.user_id=:uid AND m.memory_generation=:generation AND v.status='active'
+                AND o.status IS DISTINCT FROM 'synced'
+            ORDER BY CASE WHEN o.status IS NULL OR o.status IN ('failed_sync','obsolete') THEN 0 ELSE 1 END
+            LIMIT 1
+        """),
+            _scope(context),
+        ).one_or_none()
+        if blocked is not None:
+            raise MemoryStoreError(
+                "EXTRACTION_INDEX_PENDING"
+                if blocked[0] in {"pending", "processing", "retry_wait"}
+                else "EXTRACTION_INDEX_UNAVAILABLE"
+            )
+
+    def version_source_time(self, connection, record: MemoryVersionRecord):
+        """以 PG 来源时间防止旧轮次覆盖新偏好；手工记录或来源已删时用提交时间。"""
+        return (
+            connection.scalar(
+                sa.text("""
+            SELECT max(m.created_at) FROM research.memory_sources s
+            JOIN research.conversation_messages m ON m.message_id=s.source_message_id
+            WHERE s.memory_id=:mid AND s.version=:version
+        """),
+                {"mid": record.memory_id, "version": record.version},
+            )
+            or record.created_at
+        )
+
     def current(
         self,
         connection,
@@ -145,6 +195,42 @@ class LongTermMemoryStore(ConversationStore):
         if row is None:
             raise MemoryStoreError("NOT_FOUND")
         return _version(row)
+
+    def page(self, connection, context, *, after, category, limit):
+        """按不变的 UUID 翻页；更正不会改变排序，查询仅返回当前用户有效版。"""
+        query = _VERSION_QUERY + " AND v.status='active'"
+        values = {**_scope(context), "limit": limit}
+        if after is not None:
+            query += " AND m.memory_id > :after"
+            values["after"] = after
+        if category is not None:
+            query += " AND v.category = :category"
+            values["category"] = category
+        rows = connection.execute(
+            sa.text(query + " ORDER BY m.memory_id LIMIT :limit"), values
+        )
+        return tuple(_version(row) for row in rows.mappings())
+
+    def citations(self, connection, context, record):
+        """在同一快照重查原会话归属，只投影原用户消息仍然存在的引文。"""
+        return (
+            connection.execute(
+                sa.text("""
+            SELECT c.conversation_id, substring(msg.content FROM s.quote_start + 1
+                   FOR s.quote_end - s.quote_start) AS quote
+            FROM research.memory_sources s
+            JOIN research.conversation_messages msg ON msg.message_id=s.source_message_id
+            JOIN research.conversations c ON c.conversation_id=msg.conversation_id
+               AND c.conversation_id=s.source_conversation_id
+            WHERE c.user_id=:uid AND s.user_id=:uid AND s.memory_generation=:generation
+              AND msg.role='user' AND s.memory_id=:mid AND s.version=:version
+            ORDER BY s.source_ordinal
+        """),
+                {**_scope(context), "mid": record.memory_id, "version": record.version},
+            )
+            .mappings()
+            .all()
+        )
 
     def for_entity(
         self, connection, context: MemoryUserContext, entity: EvmEntity, *, limit: int

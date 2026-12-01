@@ -10,17 +10,12 @@ from urllib.parse import urlsplit
 import httpx
 from dotenv import dotenv_values
 
+from chainscope_research.memory.errors import MemoryRetrievalError
 from chainscope_research.memory.service_settings import EmbeddingSettings
 
 
-class EmbeddingError(Exception):
+class EmbeddingError(MemoryRetrievalError):
     """可传给索引作业和检索调用方的稳定错误码与重试属性。"""
-
-    def __init__(self, code: str, *, retryable: bool = False) -> None:
-        """只接收业务定义的安全错误码，避免外部 HTTP 详细信息进入索引事件。"""
-        super().__init__(code)
-        self.code = code
-        self.retryable = retryable
 
 
 def embedding_endpoint(value: str) -> str:

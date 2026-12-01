@@ -1,6 +1,6 @@
 # 项目目录与模块职责
 
-更新日期：2026-11-20（Memory 第五步：会话摘要、上下文与图状态接线）。命令见 [README](../README.md)，操作步骤见 [运行手册](operations.md)。测试与环境验证的范围分别记录，不代表生产验收完成。
+Memory 更新至 2026-12-01。下文第一至第五步各节保留当时的实施记录。命令见 [README](../README.md)，测试环境与开发部署情况见[运行手册](operations.md)。
 
 当前状态对应 `feat/research-chat` 分支：研究、网站与聊天源码已经整合，Memory 部署和环境验收工具一并维护。早期文档中注明日期的分支名称与骨架状态属于历史记录。
 
@@ -52,7 +52,7 @@
 | `analysis/cleaning/` | 已有 uint256 原值校验与 Transfer 互斥分类，不表示全部清洗方法已完成 |
 | `analysis/metrics/` | 已有活动计数、分类金额、地址贡献和精确时段比较；不输出价格归因、余额或利润结论 |
 | `knowledge/` | 文档检索、重排及来源引用预留，RAG 未实现 |
-| `memory/` | 已有会话存储、SessionSummaryAgent、摘要上下文、PG 作业/租约、Linux Worker、官方异步 checkpoint 和 mem0002；长期记忆与检索索引业务待后续完成 |
+| `memory/` | 会话存储与摘要之外，已有带来源和版本的长期记忆、索引 Outbox、混合召回和后台 MemoryExtractionAgent。第五步的主图与摘要图使用官方 PG checkpoint，第八步提取图通过冻结来源和 PG 作业恢复 |
 | `storage/`、`storage/repositories/` | 研究公共存储，已有 `chain_facts.py` 的 MySQL 只读事实访问；Memory 专属存储后续放在 `memory/` 内，外部 checkpoint 表与检索环境已单独初始化 |
 | `tasks/` | 研究公共后台任务与 worker 预留；Memory 专属任务后续放在 `memory/` 内，不等于原有采集包的后台执行未实现 |
 | `migrations/versions/` | 研究公共业务迁移预留；Memory 已在 `memory/migrations/` 独立登记迁移入口，不替代 MySQL 或账户迁移链 |
@@ -99,7 +99,7 @@ python/chainscope_research/memory/
 | `config/memory/` | 已有 `services.yaml`，业务参数随功能增加 |
 | `prompts/memory/` | 已预留；事实提取、冲突裁决和摘要的真实 TXT 随功能创建并登记 |
 | `python/tests/research/memory/` | 已预留；按实际功能增加针对性验证 |
-| `frontend/src/features/memory/` | 已预留；用户查看、更正和删除记忆的界面，当前无页面或路由 |
+| `frontend/src/features/memory/` | 持久聊天与 /settings/memory。设置页按类别从 PG 分页读取本人有效记忆，支持查看来源、更正、删除 |
 | `deploy/memory/qdrant/` | 已有 Qdrant 无秘密部署模板 |
 | `deploy/memory/worker/` | 已预留；Worker 入口实现后添加部署配置 |
 
@@ -181,6 +181,12 @@ checkpoint 访问和会话写入/删除共用 PG 会话栅栏。mem0002 的删�
 2026-11-20 联调使用 13 轮明确标注的合成历史，实际由 Linux Celery/Redis 和 DeepSeek Flash 生成摘要：一次领取、一次模型请求、覆盖前 14 条消息，保留最近 6 轮。真实网页追问返回“赤松九号 / Asia/Shanghai / UTC”；主图实际输入由 27 条历史消息变为 13 条消息加 258 字摘要，本例正文字符从 979 减为 701。原始 28 条消息仍可恢复，实体原文保留在结构化摘要中。本例是工程接线证据，不代表所有摘要的语义完整性或压缩率。
 
 本步最终相关检查为 Python 156 项通过、1 项跳过；范围含 Memory、主图/主备/提示词、网站聊天及关联账户迁移。真实 PG 验证覆盖来源伪造拒绝、实体保护、并发版本、租约接管、预算、失败分块恢复、主图重新连接读取及删除栅栏。真实 Linux 清理任务将临时会话的 3 个 checkpoint 及关联 blobs/writes 全部清除；Worker 重启后已成功摘要仍为一次领取、一次模型请求。正式数据表、原文和模型摘要质量/生产容量的验收范围分别记录。
+
+### 第九步的跨会话读取与用户管理
+
+网站领取新轮次后，以登录身份查询当前记忆代次。TurnMemory 按本轮问题做混合检索，PG 复核所有权、代次和当前有效版本；通过相关性与预算筛选的完整条目作为独立背景消息供决策和正文阶段共用。检索输入通过服务端回调传入，重放终态直接返回持久结果。图状态没有新增存放该背景的字段。
+
+设置页从 PG 读取当前有效版本及属于本人的消息引文。人工更正生成新版本，删除写入抑制及索引墓碑。两种操作均携带预期版本和操作编号，重用已有事务。Worker 在自动提取或网页记忆任一开关启用时消费 Outbox。
 
 ## 已接通的网站聊天
 

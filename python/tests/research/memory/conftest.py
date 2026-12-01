@@ -33,7 +33,7 @@ def memory_engines():
             revision = connection.scalar(
                 sa.text("SELECT version_num FROM research.memory_alembic_version")
             )
-            assert revision in {"mem0002", "mem0003"}
+            assert revision in {"mem0002", "mem0003", "mem0004"}
         with runtime.connect() as connection:
             assert not require_identity(connection, profile)["can_create"]
         yield migrator, runtime

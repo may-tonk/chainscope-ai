@@ -256,7 +256,7 @@ def test_summary_long_term_memory_and_index_cleanup_share_the_database(memory_st
         revision = connection.exec_driver_sql(
             "SELECT version_num FROM research.memory_alembic_version"
         ).scalar_one()
-    if revision != "mem0003":
+    if revision not in {"mem0003", "mem0004"}:
         pytest.skip("requires the mem0003 test schema")
 
     summary_store, conversation = conversation_with_turns(base, user)

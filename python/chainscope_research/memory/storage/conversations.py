@@ -500,6 +500,19 @@ class ConversationStore:
         if status not in {"completed", "stopped", "failed"}:
             raise ValueError("结束轮次必须选择终态")
         with self._transaction() as connection:
+            extract = self.settings.extraction.enabled and status == "completed"
+            if extract:
+                # 新作业的用户外键与账户级联删除使用同一顺序，先锁账户再锁会话。
+                if (
+                    connection.scalar(
+                        sa.text(
+                            "SELECT status FROM public.app_users WHERE user_id=:uid FOR KEY SHARE"
+                        ),
+                        {"uid": context.user_id},
+                    )
+                    != "active"
+                ):
+                    raise MemoryStoreError("NOT_FOUND")
             conversation = self._conversation(
                 connection, context, conversation_id, lock=True
             )
@@ -577,6 +590,14 @@ class ConversationStore:
             SummaryStore(self.engine, settings=self.settings).enqueue(
                 context, conversation_id, connection=connection
             )
+            if extract:
+                from chainscope_research.memory.storage.extraction_jobs import (
+                    ExtractionJobStore,
+                )
+
+                ExtractionJobStore(self.engine, settings=self.settings).enqueue(
+                    connection, context, conversation_id, turn_id
+                )
             return result
 
     def get_turn(self, context, conversation_id, turn_id) -> TurnRecord:

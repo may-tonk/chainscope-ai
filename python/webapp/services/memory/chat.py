@@ -39,6 +39,8 @@ class PersistentChatService:
         self._slots = asyncio.Semaphore(settings.stream.database_parallelism)
         self._writes = set()
         self.controls = {}
+        self.memories = None
+        self.turn_memory = None
         self.checkpoints = checkpoints
         from chainscope_research.memory.services.session_context import (
             SessionContextService,
@@ -93,8 +95,11 @@ class PersistentChatService:
         """应用退出时打断本实例生成，并有界等待已经发出的数据库操作。"""
         for control in tuple(self.controls.values()):
             control.interrupt("user_stop")
-        if self._writes:
-            pending = asyncio.gather(*tuple(self._writes), return_exceptions=True)
+        pending_io = self._writes.union(
+            self.turn_memory.active if self.turn_memory else ()
+        )
+        if pending_io:
+            pending = asyncio.gather(*tuple(pending_io), return_exceptions=True)
             with suppress(TimeoutError):
                 await asyncio.wait_for(
                     asyncio.shield(pending),
@@ -102,7 +107,7 @@ class PersistentChatService:
                 )
 
     def context(self, user_id):
-        """从已认证会话构造范围；长期记忆代次表尚未接入，此阶段只操作会话。"""
+        """会话表以用户归属授权；长期记忆另从 PG 读取真实代次。"""
         return MemoryUserContext(user_id=UUID(str(user_id)), memory_generation=0)
 
     async def snapshot(self, context, conversation_id, *, after_sequence=0, limit=None):
@@ -283,8 +288,21 @@ class PersistentChatService:
                 if self.checkpoints is not None
                 else None
             )
+            options = {}
+            if self.turn_memory is not None:
+
+                async def load_memory(remaining):
+                    """仅在领取新轮后取记忆；等待期间权限可能被撤销，交付模型前复核。"""
+                    result = await self.turn_memory.load(
+                        context.user_id, request.messages[-1].content, remaining
+                    )
+                    if not await authorize():
+                        raise MemoryStoreError("AUTH_EXPIRED")
+                    return result
+
+                options["memory_loader"] = load_memory
             stream = application.astream_turn(
-                request, main_context, control=control, checkpointer=saver
+                request, main_context, control=control, checkpointer=saver, **options
             )
             try:
                 while True:

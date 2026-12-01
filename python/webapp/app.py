@@ -35,6 +35,7 @@ from chainscope_research.memory.storage.database import engine_for as memory_eng
 from chainscope_research.memory.storage.database import require_identity
 
 from .api.dependencies import WebContext
+from .api.memory.entries import router as entries_router
 from .api.memory.routes import router as memory_router
 from .api.routes_auth import router as auth_router
 from .api.routes_chat import router as chat_router
@@ -112,17 +113,18 @@ def create_app(
     memory_store=None,
     memory_settings=None,
     memory_checkpoints=None,
+    memory_profile=None,
 ) -> FastAPI:
     """创建网站后端。参数都不传时从 .env 读取；测试时传入测试库、临时密钥等。"""
     config = config or load_app_config()
     keys = keys or load_keys()
     owns_engine = engine is None
-    profile = None
+    profile = memory_profile
     if engine is None:
         if config.is_production:
             # 生产环境的数据库配置在部署阶段增加，现在不允许用开发库冒充。
             raise ConfigError("生产环境的账户库配置尚未实现")
-        profile = load_profile("development")
+        profile = profile or load_profile("development")
         engine = engine_for(profile)
     mailer = mailer or mailer_for(config)
 
@@ -176,14 +178,43 @@ def create_app(
                     revision = connection.scalar(
                         text("SELECT version_num FROM research.memory_alembic_version")
                     )
-                    # mem0003 新增长期存储，会话与摘要仍沿用 mem0002 的读写合同。
-                    if revision not in {"mem0002", "mem0003"}:
+                    # 开启提取时要求专用作业结构。关闭时继续支持已部署的会话库。
+                    revisions = (
+                        {"mem0004"}
+                        if settings.extraction.enabled
+                        else {"mem0003", "mem0004"}
+                        if settings.turn_memory.enabled
+                        else {"mem0002", "mem0003", "mem0004"}
+                    )
+                    if revision not in revisions:
                         raise MemoryStoreError("DATABASE_FAILURE")
 
             initializer = initialize_memory
     app.state.memory_chat = PersistentChatService(
         memory_store, settings, app.state.chat, initializer, memory_checkpoints
     )
+    if settings.turn_memory.enabled:
+        from chainscope_research.memory.retrieval.hybrid import open_hybrid_retriever
+        from chainscope_research.memory.services.long_term_memory import (
+            LongTermMemoryService,
+        )
+        from chainscope_research.memory.services.turn_memory import TurnMemory
+        from chainscope_research.memory.storage.memories import LongTermMemoryStore
+
+        from .core.settings import ROOT
+
+        # 使用同一可信 profile 选择 PG 和索引集合，禁止测试库误查询开发集合。
+        if profile is None or memory_store.engine.url.database != profile.database:
+            raise ConfigError("启用网页记忆需要一致的数据库与索引环境")
+        memories = LongTermMemoryService(
+            LongTermMemoryStore(memory_store.engine, settings=settings)
+        )
+        app.state.memory_chat.memories = memories
+        app.state.memory_chat.turn_memory = TurnMemory(
+            memories,
+            lambda: open_hybrid_retriever(ROOT, profile.name, memories),
+            settings.turn_memory,
+        )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.allowed_hosts))
 
     @app.middleware("http")
@@ -237,7 +268,34 @@ def create_app(
     @app.exception_handler(MemoryStoreError)
     async def memory_error(request: Request, exc: MemoryStoreError):
         """Memory 错误只映射稳定代码，资源不存在与不属于当前用户使用相同响应。"""
+        if (
+            request.url.path.startswith("/api/memory/entries")
+            and exc.code == "NOT_FOUND"
+        ):
+            return _error(request, 404, "memory_not_found", "记忆不存在或不可访问。")
         status, code, message = {
+            "MEMORY_DISABLED": (
+                503,
+                "memory_disabled",
+                "当前环境尚未启用长期记忆管理。",
+            ),
+            "MEMORY_VERSION_CONFLICT": (
+                409,
+                "memory_changed",
+                "记忆已变更，请核对最新版本再操作。",
+            ),
+            "MEMORY_GENERATION_CONFLICT": (
+                409,
+                "memory_changed",
+                "记忆范围已更新，请刷新。",
+            ),
+            "MEMORY_OPERATION_CONFLICT": (
+                409,
+                "operation_conflict",
+                "操作编号已用于其他变更。",
+            ),
+            "MEMORY_DUPLICATE": (409, "memory_duplicate", "相同记忆已经存在。"),
+            "MEMORY_SUPPRESSED": (409, "memory_suppressed", "这项内容曾被删除。"),
             "NOT_FOUND": (404, "conversation_not_found", "会话不存在或不可访问。"),
             "REVISION_CONFLICT": (
                 409,
@@ -285,4 +343,5 @@ def create_app(
     app.include_router(password_reset_router)
     app.include_router(chat_router)
     app.include_router(memory_router)
+    app.include_router(entries_router)
     return app

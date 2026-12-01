@@ -21,19 +21,14 @@ from chainscope_research.memory.contracts.common import (
     MemoryVersionReference,
 )
 from chainscope_research.memory.contracts.memories import EvmEntity, MemoryVersionRecord
+from chainscope_research.memory.errors import MemoryRetrievalError
 from chainscope_research.memory.service_settings import MemoryProfile, QdrantSettings
 
 _CANDIDATE_FIELDS = ["memory_id", "memory_version"]
 
 
-class QdrantIndexError(Exception):
+class QdrantIndexError(MemoryRetrievalError):
     """安全的索引错误，供调用者决定返回失败还是退避。"""
-
-    def __init__(self, code: str, *, retryable: bool = False) -> None:
-        """仅传递内部错误码和重试属性。"""
-        super().__init__(code)
-        self.code = code
-        self.retryable = retryable
 
 
 @contextmanager
@@ -307,6 +302,7 @@ class QdrantMemoryIndex:
         entities: Sequence[EvmEntity],
         *,
         limit: int,
+        min_semantic_score: float | None = None,
     ) -> dict[str, tuple[MemoryVersionReference, ...]]:
         """分别取得稠密、真实 BM25 和链地址候选，返回原始每路排名。"""
         scope = _scope(context, self.revision)
@@ -317,6 +313,7 @@ class QdrantMemoryIndex:
                     models.QueryRequest(
                         query=vector,
                         using="dense",
+                        score_threshold=min_semantic_score,
                         filter=models.Filter(must=scope),
                         with_payload=_CANDIDATE_FIELDS,
                         with_vector=False,

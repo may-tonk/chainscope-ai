@@ -64,6 +64,7 @@ class HybridMemoryRetriever:
         *,
         entities: tuple[EvmEntity, ...] = (),
         limit: int | None = None,
+        min_semantic_score: float | None = None,
     ) -> tuple[MemoryHit, ...]:
         """返回有效当前记忆。实体使用显式链地址，系统不猜测裸地址所属链。"""
         query = _QUERY.validate_python(query, strict=True)
@@ -82,6 +83,11 @@ class HybridMemoryRetriever:
             self.embed(query),
             tuple(dict.fromkeys(entities)),
             limit=self.settings.channel_limit,
+            **(
+                {"min_semantic_score": min_semantic_score}
+                if min_semantic_score is not None
+                else {}
+            ),
         )
         refs = tuple(
             dict.fromkeys(ref for branch in candidates.values() for ref in branch)

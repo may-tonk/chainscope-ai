@@ -110,6 +110,26 @@ class LongTermMemoryService:
             self._check_scope(connection, context)
             return self.store.current(connection, context, memory_id)
 
+    def page(self, context, *, after=None, category=None, limit=20):
+        """逐页查看有效条目，从 PG 多取一条确定下一页游标。"""
+        if not 1 <= limit <= self.store.settings.history.max_page_size:
+            raise MemoryStoreError("INVALID_INPUT")
+        with self.store.memory_transaction(read_only=True) as connection:
+            self._check_scope(connection, context)
+            rows = self.store.page(
+                connection, context, after=after, category=category, limit=limit + 1
+            )
+            return rows[:limit], rows[limit - 1].memory_id if len(
+                rows
+            ) > limit else None
+
+    def detail(self, context, memory_id):
+        """读取当前版和仍可访问的来源；删除与查看竞争时共享一个一致快照。"""
+        with self.store.memory_transaction(read_only=True) as connection:
+            self._check_scope(connection, context)
+            row = self.store.current(connection, context, memory_id)
+            return row, self.store.citations(connection, context, row)
+
     def find_by_entity(
         self,
         context: MemoryUserContext,
@@ -196,50 +216,61 @@ class LongTermMemoryService:
         target: MemoryVersionReference | None = None,
     ) -> MemoryMutationResult:
         """共用 ADD/UPDATE 的查重和写入；锁定次序为账户、代次、来源会话、记忆。"""
+        with self.store.memory_transaction() as connection:
+            self._check_scope(connection, context, lock=True)
+            return self._save_in_transaction(
+                connection,
+                context,
+                content,
+                operation_id=operation_id,
+                source=source,
+                target=target,
+            )
+
+    def _save_in_transaction(
+        self, connection, context, content, *, operation_id, source, target=None
+    ) -> MemoryMutationResult:
+        """调用方持有代次锁。复用相同写入边界，允许整批和作业结果一起提交。"""
         digest = _operation_digest(
             "update" if target else "add", target, content=content, source=source
         )
         fingerprint = _fingerprint(content)
-        with self.store.memory_transaction() as connection:
-            self._check_scope(connection, context, lock=True)
-            if replay := self._replay(connection, context, operation_id, digest):
-                return replay
-            positions = (
-                self.store.source_positions(connection, context, source)
-                if source
-                else ()
+        if replay := self._replay(connection, context, operation_id, digest):
+            return replay
+        positions = (
+            self.store.source_positions(connection, context, source) if source else ()
+        )
+        if target:
+            current = self._head(connection, context, target)
+            _transition(current.status, "superseded")
+        self.store.check_fingerprint(
+            connection,
+            context,
+            fingerprint,
+            FINGERPRINT_VERSION,
+            exclude_memory=target.memory_id if target else None,
+        )
+        if target:
+            self.store.retire(connection, context, target, status="superseded")
+            self.store.enqueue_index(connection, context, target, "purge")
+            result = MemoryVersionReference(
+                memory_id=target.memory_id, version=target.version + 1
             )
-            if target:
-                current = self._head(connection, context, target)
-                _transition(current.status, "superseded")
-            self.store.check_fingerprint(
-                connection,
-                context,
-                fingerprint,
-                FINGERPRINT_VERSION,
-                exclude_memory=target.memory_id if target else None,
-            )
-            if target:
-                self.store.retire(connection, context, target, status="superseded")
-                self.store.enqueue_index(connection, context, target, "purge")
-                result = MemoryVersionReference(
-                    memory_id=target.memory_id, version=target.version + 1
-                )
-            else:
-                result = MemoryVersionReference(memory_id=uuid4(), version=1)
-            self.store.insert_version(
-                connection,
-                context,
-                result,
-                content,
-                positions=positions,
-                fingerprint=fingerprint,
-                fingerprint_version=FINGERPRINT_VERSION,
-                operation_id=operation_id,
-                digest=digest,
-            )
-            self.store.enqueue_index(connection, context, result, "upsert")
-            return MemoryMutationResult(target=result)
+        else:
+            result = MemoryVersionReference(memory_id=uuid4(), version=1)
+        self.store.insert_version(
+            connection,
+            context,
+            result,
+            content,
+            positions=positions,
+            fingerprint=fingerprint,
+            fingerprint_version=FINGERPRINT_VERSION,
+            operation_id=operation_id,
+            digest=digest,
+        )
+        self.store.enqueue_index(connection, context, result, "upsert")
+        return MemoryMutationResult(target=result)
 
     def delete(
         self,

@@ -4,9 +4,9 @@
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import aclosing
-from typing import cast
+from typing import Any, cast
 
 from langsmith import tracing_context
 
@@ -69,6 +69,7 @@ class MainAgentApplication:
         *,
         control: TurnControl | None = None,
         checkpointer=None,
+        memory_loader: Callable[[int], Coroutine[Any, Any, str]] | None = None,
     ) -> AsyncIterator[MainStreamEvent]:
         """逐事件输出本轮回复；调用方可传入控制器停止旧回复，不能据此取消后台研究。
 
@@ -115,13 +116,27 @@ class MainAgentApplication:
                 # 否则调用方处理某个事件时，也可能意外被本轮计时器取消。
                 deadline = asyncio.get_running_loop().time() + self.turn_timeout_seconds
                 control.check()
+                # 服务端提供的一次性读取器，仅在真实新轮次运行，背景不写进图状态。
+                background = ""
+                if memory_loader is not None:
+                    remaining = (
+                        self.max_input_characters
+                        - sum(len(m.content) for m in request.messages)
+                        - len(request.session_summary or "")
+                    )
+                    background = await control.run(memory_loader(remaining))
+                    if len(background) > remaining:
+                        raise ResearchRuntimeError(
+                            "INPUT_TOO_LARGE", "记忆上下文超过本轮预算。"
+                        )
                 graph = build_main_graph(
                     model,
                     self.decision_prompt,
                     control=control,
                     checkpointer=checkpointer,
+                    background=background,
                 )
-                async with asyncio.timeout(self.turn_timeout_seconds):
+                async with asyncio.timeout_at(deadline):
                     if checkpointer is None:
                         state = await graph.ainvoke(
                             {"request": request, "control": control}
@@ -155,7 +170,7 @@ class MainAgentApplication:
                 )
                 text = ""
                 async with aclosing(
-                    model.stream(model_messages(prompt, request))
+                    model.stream(model_messages(prompt, request, background))
                 ) as stream:
                     while True:
                         try:
